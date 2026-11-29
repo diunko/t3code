@@ -167,6 +167,8 @@ export default defineConfig({
   fmt: {
     ignorePatterns: [
       ".repos/**",
+      // Personal notes, scripts and run data on the du-local branch.
+      "du-local/**",
       "infra/task-cache/vendor/**",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
       ".macroscope/ignore.md",
@@ -203,6 +205,7 @@ export default defineConfig({
     ignorePatterns: [
       ".repos",
       ".repos/**",
+      "du-local/**",
       "infra/task-cache/vendor/**",
       "dist",
       "dist-electron",

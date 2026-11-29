@@ -88,6 +88,9 @@ export function useTimelineRewind(input: TimelineRewindInput) {
   const revertThreadCheckpoint = useOrchestrationCommand(threadEnvironment.revertCheckpoint, {
     reportFailure: false,
   });
+  const forkAndCompactThread = useAtomCommand(threadEnvironment.forkAndCompact, {
+    reportFailure: false,
+  });
   const forkThreadFromRun = useAtomCommand(threadEnvironment.forkFromRun, {
     reportFailure: false,
   });
@@ -214,6 +217,44 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     });
   };
   const onForkFromRunStable = useStableCallback(onForkFromRun);
+  const onForkAndCompact = async (messageId: MessageId) => {
+    if (!activeThread || activeEnvironmentUnavailable) return;
+    const targetThreadId = newThreadId();
+    const targetThreadRef = scopeThreadRef(environmentId, targetThreadId);
+    const result = await forkAndCompactThread({
+      environmentId,
+      input: {
+        sourceThreadId: activeThread.id,
+        targetThreadId,
+        messageId,
+        title: `${activeThread.title} compacted`,
+      },
+    });
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        setThreadError(
+          activeThread.id,
+          error instanceof Error ? error.message : "Failed to fork and compact this thread.",
+        );
+      }
+      return;
+    }
+    if (!(await waitForThreadShell(targetThreadRef))) {
+      setThreadError(
+        activeThread.id,
+        "The fork was created, but its thread data did not reach this client. Reconnect and try opening it from the sidebar.",
+      );
+      return;
+    }
+    await navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(targetThreadRef),
+    });
+  };
+  const onForkAndCompactStable = useStableCallback((messageId: MessageId) => {
+    void onForkAndCompact(messageId);
+  });
   const onRevertTimelineTurn = (targetTurnCount: number, messageId: MessageId) => {
     void onRevertToTurnCountStable(targetTurnCount, messageId);
   };
@@ -221,6 +262,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
   return {
     onConfirmRevertStable,
     onForkFromRunStable,
+    onForkAndCompactStable,
     onRevertTimelineTurnStable,
   };
 }

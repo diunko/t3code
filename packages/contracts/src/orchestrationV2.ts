@@ -229,6 +229,24 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
 export type OrchestrationV2ProviderTurnTokenUsage =
   typeof OrchestrationV2ProviderTurnTokenUsage.Type;
 
+/**
+ * "Fork and compact up to here": the fork starts from a prepared native session holding a
+ * summary of everything before `cutMessageId`, then that message and everything after it.
+ */
+export const OrchestrationV2ForkCompaction = Schema.Struct({
+  status: Schema.Literals(["running", "completed", "failed"]),
+  requestId: CommandId,
+  cutMessageId: MessageId,
+  nativeSessionId: Schema.optional(TrimmedNonEmptyString),
+  /** The last kept entry in the prepared session; the fork's rewind-to-start point. */
+  headMessageId: Schema.optional(TrimmedNonEmptyString),
+  summary: Schema.optional(Schema.String),
+  tokensBefore: Schema.optional(NonNegativeInt),
+  tokensAfter: Schema.optional(NonNegativeInt),
+  message: Schema.optional(TrimmedNonEmptyString),
+});
+export type OrchestrationV2ForkCompaction = typeof OrchestrationV2ForkCompaction.Type;
+
 export const OrchestrationV2ContextTransfer = Schema.Struct({
   id: ContextTransferId,
   type: OrchestrationV2ContextTransferType,
@@ -254,6 +272,7 @@ export const OrchestrationV2ContextTransfer = Schema.Struct({
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
   consumedAt: Schema.NullOr(Schema.DateTimeUtc),
+  compaction: Schema.optional(OrchestrationV2ForkCompaction),
 });
 export type OrchestrationV2ContextTransfer = typeof OrchestrationV2ContextTransfer.Type;
 
@@ -1752,6 +1771,9 @@ export const OrchestrationV2TurnItem = Schema.Union([
     summary: Schema.optional(Schema.String),
     beforeTokenCount: Schema.optional(NonNegativeInt),
     afterTokenCount: Schema.optional(NonNegativeInt),
+    /** Set on a fork's "Summarized up to here" marker, which sits just before this message. */
+    cutMessageId: Schema.optional(MessageId),
+    failureMessage: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -1863,6 +1885,42 @@ export const OrchestrationV2ProjectedTurnItem = Schema.Struct({
   item: OrchestrationV2TurnItem,
 });
 export type OrchestrationV2ProjectedTurnItem = typeof OrchestrationV2ProjectedTurnItem.Type;
+
+export const forkCompactionMarkerItemId = (threadId: ThreadId) =>
+  TurnItemId.make(`turn-item:fork-compaction:${threadId}`);
+
+/** A compacted fork's "Summarized up to here" marker; servers and clients build it alike. */
+export function forkCompactionMarkerTurnItem(
+  threadId: ThreadId,
+  transfer: Pick<OrchestrationV2ContextTransfer, "compaction" | "updatedAt">,
+): Extract<OrchestrationV2TurnItem, { readonly type: "compaction" }> | undefined {
+  const compaction = transfer.compaction;
+  if (compaction === undefined) return undefined;
+  const settled = compaction.status !== "running";
+  return {
+    id: forkCompactionMarkerItemId(threadId),
+    threadId,
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 0,
+    status: compaction.status,
+    title: "Summarized up to here",
+    startedAt: transfer.updatedAt,
+    completedAt: settled ? transfer.updatedAt : null,
+    updatedAt: transfer.updatedAt,
+    type: "compaction",
+    driver: null,
+    cutMessageId: compaction.cutMessageId,
+    ...(compaction.summary === undefined ? {} : { summary: compaction.summary }),
+    ...(compaction.tokensBefore === undefined ? {} : { beforeTokenCount: compaction.tokensBefore }),
+    ...(compaction.tokensAfter === undefined ? {} : { afterTokenCount: compaction.tokensAfter }),
+    ...(compaction.message === undefined ? {} : { failureMessage: compaction.message }),
+  };
+}
 
 const OrchestrationV2EventBase = Schema.Struct({
   id: EventId,
@@ -2582,6 +2640,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     summary: Schema.optional(Schema.String),
     beforeTokenCount: Schema.optional(NonNegativeInt),
     afterTokenCount: Schema.optional(NonNegativeInt),
+    cutMessageId: Schema.optional(MessageId),
+    failureMessage: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -3325,7 +3385,16 @@ export const OrchestrationV2Command = Schema.Union([
     sourcePoint: OrchestrationV2ThreadForkSourcePoint,
     title: Schema.optional(TrimmedNonEmptyString),
     sideChat: Schema.optional(Schema.Boolean),
+    /** Summarize the history before this message into the fork's native session. */
+    compactUpTo: Schema.optional(Schema.Struct({ messageId: MessageId })),
     createdAt: Schema.optional(Schema.DateTimeUtc),
+  }),
+  /** Retry a failed fork compaction, or drop it so the fork resolves as a plain fork. */
+  Schema.Struct({
+    type: Schema.Literal("thread.fork-compaction.resolve"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    choice: Schema.Literals(["retry", "full_history"]),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.merge_back"),
@@ -3495,6 +3564,23 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     parentThreadId: ThreadId,
     taskId: NodeId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.fork-compaction.complete"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: CommandId,
+    nativeSessionId: TrimmedNonEmptyString,
+    headMessageId: TrimmedNonEmptyString,
+    summary: Schema.String,
+    tokensAfter: Schema.optional(NonNegativeInt),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.fork-compaction.fail"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: CommandId,
+    message: TrimmedNonEmptyString,
   }),
   Schema.Struct({
     type: Schema.Literal("checkpoint.rollback.fail"),

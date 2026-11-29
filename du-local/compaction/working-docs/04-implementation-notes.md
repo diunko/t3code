@@ -1,8 +1,44 @@
 # 04 · Implementation notes
 
 Concrete pointers for implementing [02](./02-fork-and-compact-design.md). Line numbers are
-approximate and drift; search by name. Items marked **verify** were not confirmed against the code
-or real data when this was written.
+approximate and drift; search by name. Items once marked **verify** now say what was found.
+
+## Where it landed
+
+- Contracts: `OrchestrationV2ForkCompaction` on the transfer, `thread.fork.compactUpTo`,
+  `thread.fork-compaction.resolve` (client), `.complete` / `.fail` (internal), `cutMessageId` and
+  `failureMessage` on the `compaction` turn item, `forkCompactionMarkerTurnItem` (one builder for
+  server and clients), `ServerProvider.supportsPartialCompaction`.
+- Orchestrator: `dispatchThreadFork` marks the compaction running and queues `fork.compact`;
+  `dispatchForkCompaction` handles the three commands; `dispatchMessage` refuses sends while the
+  pending fork's compaction isn't completed.
+- `ForkCompactionService.ts`: walks the fork's lineage, finds the cut and head turns and the
+  provider-thread chain, refuses what it can't pin, opens the source's session and calls the
+  adapter, then dispatches the result. Failures are recorded at once rather than retried by the
+  worker, since refusals are deterministic and the adapter already retries the summary once.
+- `Adapters/ClaudeForkCompaction.ts`: pure resolution, planning, building and verification over
+  parsed JSONL. `ClaudeAdapterV2` `compactFork` / `attachPreparedFork` do the I/O; the runner
+  gained an optional `sessionMessages` (host or history worker) and the query an optional
+  `contextTokens` (`getContextUsage`).
+- `ProviderTurnStartService`: a completed compaction attaches the prepared session.
+- `ProjectionStore`: the marker goes into both `buildVisibleTurnItems` and the timeline index.
+  The counted fast path for filled local pages is skipped for compacted forks, since a count
+  can't say whether the window holds the marker.
+- `client-runtime`: transfer events rebuild or drop the marker row; the context meter uses
+  `tokensAfter`.
+
+- Web: the action in `TimelineUserMessageRow.tsx` with the cheap check in
+  `forkCompaction.logic.ts`, the marker in `ForkCompactionMarkerRow.tsx`, the failed-summary
+  banner in `ComposerForkCompaction.tsx`, send blocking in `ChatView.tsx`.
+
+Not done:
+- Deleting a fork does not delete its prepared session file.
+- Sidebar busy state (web and mobile): the sidebars read the thread shell, which carries
+  `titleRegeneration` but no context transfers. It needs a thread field set alongside the
+  transfer, like `titleRegeneration`. The marker in the thread shows progress meanwhile.
+- Mobile shows the marker through its generic `compaction` divider ("Context compacted
+  322k → 101k"); a failed marker shows no reason there, since mobile reads failures from
+  `summary` and this one is in `failureMessage`.
 
 ## Working rules on this branch
 
@@ -30,16 +66,18 @@ or real data when this was written.
 - **The turn before X:** take the latest completed run before R that has a provider turn (skip
   `cancelled` runs that never started, and `rolled_back` runs). For that run's attempts, take the
   provider turn with `latestProviderTurnForAttempt(providerTurns, attemptId)` in
-  `packages/contracts/src/orchestrationV2.ts`. Use the run's `activeAttemptId`, or its last
-  attempt (**verify** which one rewind uses).
+  `packages/contracts/src/orchestrationV2.ts`. Use the run's `activeAttemptId`: fork planning
+  (`providerTurnForRun` in `Orchestrator.ts`) and native fork resolution use it. Rewind uses the
+  checkpoint's attempt, which is the same attempt for a completed run.
 - **Its cursor:** `claudeTurnCursor(turn)` in `ClaudeAdapterV2.ts` returns `nativeTurnRef.nativeId`
   unless it's synthetic. `null` means disabled.
 - **Inherited X** (X is in the source thread's history, shown in a fork): the run and turn belong
   to the source thread, so read them from the source thread's projection. The fork's
   `thread.forkedFrom` gives the source thread and run.
 - **Messages folded into a run** (steers, queued messages promoted to steers) have no run of their
-  own. Offer the action only on messages that are some run's `userMessageId` (**verify** how
-  `TimelineUserMessageRow` tells them apart).
+  own. Offer the action only on messages that are some run's `userMessageId`. The web check
+  reads the user item's `inputIntent`: only `turn_start` and `queued_turn` start a run; `steer`
+  and `promoted_queued_to_steer` don't. The server requires a run whose `userMessageId` is X.
 
 ## Resolving the cursor in the current session
 
@@ -52,10 +90,14 @@ or real data when this was written.
   - For a fork of a fork, the match is a copy of a copy. Follow the hops: the provider thread's
     `forkedFrom.providerThreadId` names the session one level up. Resolve level by level, matching
     exactly at each step.
-  - Fork of a fork is **verify**.
-- **Live chain:** check the resolved entry against `getSessionMessages(sessionId, { dir })`. It
-  returns only the live chain (`SessionMessage.uuid`), resolved through compactions.
-  `claudeHistoryWorker.ts` already wraps this call for custom config folders.
+  - Fork of a fork: verified on real data up to three hops. Claude's fork rewrites `forkedFrom`
+    to the immediate parent (session and copy uuid), so each level is one exact hop.
+  - The session the cursor was recorded in is never read, only its copies; the transcripts are
+    found by searching every project folder, since a worktree fork lives in another one.
+- **Live chain:** check the resolved entry against `getSessionMessages(sessionId, { dir })`.
+  `claudeHistoryWorker.ts` already wraps this call for custom config folders. It can still list
+  messages from before a compaction boundary (seen on real data after a TUI partial compaction),
+  so the raw walk below is what refuses those cuts.
 - **The kept part:** walk the raw JSONL backwards by `parentUuid` from the live chain's last entry
   to the first entry after the cut. Raw rows keep attachments and tool results, which
   `getSessionMessages` drops.
@@ -64,8 +106,11 @@ or real data when this was written.
   - The Claude prompt may have extra content that T3 added when sending: attachments, contexts,
     skills (see `makeClaudeUserMessage` in `ClaudeAdapterV2.ts`). So require that the Claude
     prompt's text blocks *contain* X's normalized text, rather than equal it.
-  - **Verify** on real threads with attachments and terminal contexts. If it's unreliable, refuse
-    rather than loosen it further.
+  - Verified on real threads: the raw message text fails for messages with inline images or
+    contexts, because turn start sends `projectComposerContextForProvider(text, records)`, which
+    rewrites `![name](t3-context://…)` to `[Image: name; ref=…]` and appends a `<t3_context>`
+    envelope. Confirming against that same projection matched every eligible message. The check
+    also requires the prompt to be the very next live-chain message after the cut.
 
 ## The summary call
 
@@ -159,10 +204,10 @@ stays provider-neutral.
 - **Orchestrator:** in `dispatchThreadFork`, accept `compactUpTo`, validate the basics with no I/O,
   mark the transfer's compaction as running, and queue the effect. Add handlers for the complete and
   fail commands, which emit `context-transfer.updated`.
-- **Send while running:** find how sends wait behind worktree setup (`sendQueuesBehindSetup` in
-  `useComposerSend.ts`, and its server side) and mirror it. A failed compaction blocks sends until
-  the user retries or chooses full history; full history clears the compaction and the fork
-  resolves as a plain fork.
+- **Send while running:** worktree setup queues sends behind a `preparing` run, which a fork
+  doesn't have, so this refuses instead (see 02). A failed compaction blocks sends until the user
+  retries or chooses full history; full history clears the compaction and the fork resolves as a
+  plain fork.
 - **Cleanup:** when a fork with a prepared, unused session is deleted, delete the session file.
   Look for where thread deletion triggers provider-side cleanup.
 

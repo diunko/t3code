@@ -29,6 +29,8 @@ import {
   interruptThreadTurn,
   forkSideChat,
   forkThreadFromRun,
+  forkAndCompactThread,
+  resolveForkCompaction,
   markThreadUnread,
   mergeThreadBack,
   promoteQueuedRun,
@@ -307,6 +309,21 @@ export function createThreadEnvironmentAtoms<R, E>(
         mode: "serial",
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.sourceThreadId]),
       },
+    }),
+    forkAndCompact: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:fork-and-compact",
+      execute: forkAndCompactThread,
+      scheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.sourceThreadId]),
+      },
+    }),
+    resolveForkCompaction: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:resolve-fork-compaction",
+      execute: resolveForkCompaction,
+      scheduler,
+      concurrency,
     }),
     forkSideChat: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:fork-side-chat",

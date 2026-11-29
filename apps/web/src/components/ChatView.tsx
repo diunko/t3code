@@ -24,6 +24,7 @@ import {
   reconcileOptimisticUserMessages,
 } from "./chat/optimisticUserMessages";
 import { useTimelineRewind } from "./chat/useTimelineRewind";
+import { deriveForkCompactionReasons } from "./chat/forkCompaction.logic";
 import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
@@ -47,6 +48,7 @@ import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts";
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
 import { freshSessionBannerItem } from "./chat/ComposerFreshSession";
+import { forkCompactionFailedBannerItem } from "./chat/ComposerForkCompaction";
 import { armFreshSession, disarmFreshSession, useFreshSessionArmed } from "./chat/freshSessionArms";
 import { useUsageLimitsPanel } from "./chat/useUsageLimitsPanel";
 import { useWorktreeSetup } from "./chat/useWorktreeSetup";
@@ -460,6 +462,9 @@ export default function ChatView(props: ChatViewProps) {
   });
   const interruptThreadTurn = useOrchestrationCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
+  });
+  const resolveForkCompaction = useAtomCommand(threadEnvironment.resolveForkCompaction, {
+    label: "resolve fork compaction",
   });
   const loadEarlierThreadHistory = useAtomCommand(threadEnvironment.loadEarlierHistory, {
     label: "load earlier thread history",
@@ -1463,6 +1468,25 @@ export default function ChatView(props: ChatViewProps) {
     (compactionRunning || (compactRequestIsActive && !compactionSettled));
   const isWorking =
     phase === "running" || isSendBusy || isCompacting || runlessWorkStartedAt !== null;
+  const supportsPartialCompaction =
+    canOperateThread && conversationProviderStatus?.supportsPartialCompaction === true;
+  const forkCompactionReasons = supportsPartialCompaction
+    ? deriveForkCompactionReasons({
+        items: serverVisibleTurnItems,
+        runs: serverProjection?.runs ?? [],
+        providerTurns: serverProjection?.providerTurns ?? [],
+        busy: isWorking,
+      })
+    : undefined;
+  // A failed or running compaction blocks sends on its fork until the user resolves it.
+  const pendingForkCompaction = serverProjection?.contextTransfers.find(
+    (transfer) =>
+      transfer.type === "fork" &&
+      transfer.targetThreadId === serverProjection.thread.id &&
+      transfer.status === "pending" &&
+      transfer.compaction !== undefined &&
+      transfer.compaction.status !== "completed",
+  )?.compaction;
   const activeContextWindow = deriveLatestContextWindowSnapshot(
     serverVisibleTurnItems ?? [],
     activeThreadLiveTokenUsage,
@@ -2632,6 +2656,24 @@ export default function ChatView(props: ChatViewProps) {
       freshSessionAvailable && freshSessionArmed && activePendingApproval === null
         ? [freshSessionBannerItem(() => disarmFreshSession(routeThreadKey))]
         : [];
+    const forkCompactionItems =
+      pendingForkCompaction?.status === "failed" && activeThreadId !== null && canOperateThread
+        ? [
+            forkCompactionFailedBannerItem({
+              message: pendingForkCompaction.message,
+              onRetry: () =>
+                void resolveForkCompaction({
+                  environmentId,
+                  input: { threadId: activeThreadId, choice: "retry" },
+                }),
+              onFullHistory: () =>
+                void resolveForkCompaction({
+                  environmentId,
+                  input: { threadId: activeThreadId, choice: "full_history" },
+                }),
+            }),
+          ]
+        : [];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
         ...feedbackBannerItems,
@@ -2641,6 +2683,7 @@ export default function ChatView(props: ChatViewProps) {
         ...usageLimitsItems,
         ...projectCloneItems,
         ...freshSessionItems,
+        ...forkCompactionItems,
         ...systemComposerBannerItems,
       ];
     }
@@ -2652,6 +2695,7 @@ export default function ChatView(props: ChatViewProps) {
       ...usageLimitsItems,
       ...projectCloneItems,
       ...freshSessionItems,
+      ...forkCompactionItems,
       ...systemComposerBannerItems,
       branchMismatchBannerItem({
         mismatchKey: activeBranchMismatchKey,
@@ -2833,26 +2877,30 @@ export default function ChatView(props: ChatViewProps) {
                 : null;
   const openSideChatStable = useStableCallback(() => void sideChat.open());
   const sendSideChatStable = useStableCallback((prompt: string) => sideChat.open(prompt));
-  const { onConfirmRevertStable, onForkFromRunStable, onRevertTimelineTurnStable } =
-    useTimelineRewind({
-      environmentId,
-      routeThreadRef,
-      routeThreadKey,
-      currentRouteThreadKeyRef,
-      serverProjection,
-      activeThread,
-      timelineMessages,
-      phase,
-      isSendBusy,
-      isRevertingCheckpoint,
-      supportsConversationRollback,
-      activeEnvironmentUnavailable,
-      activeEnvironmentUnavailableLabel,
-      promptRef,
-      composerRef,
-      composerDraftTarget,
-      setThreadError,
-    });
+  const {
+    onConfirmRevertStable,
+    onForkFromRunStable,
+    onForkAndCompactStable,
+    onRevertTimelineTurnStable,
+  } = useTimelineRewind({
+    environmentId,
+    routeThreadRef,
+    routeThreadKey,
+    currentRouteThreadKeyRef,
+    serverProjection,
+    activeThread,
+    timelineMessages,
+    phase,
+    isSendBusy,
+    isRevertingCheckpoint,
+    supportsConversationRollback,
+    activeEnvironmentUnavailable,
+    activeEnvironmentUnavailableLabel,
+    promptRef,
+    composerRef,
+    composerDraftTarget,
+    setThreadError,
+  });
   const onCompactContext = () => {
     if (compactDisabled) return;
     void sendStandaloneCommand("/compact", "Failed to compact context.");
@@ -3496,6 +3544,14 @@ export default function ChatView(props: ChatViewProps) {
                   {...(embedded
                     ? {}
                     : { onOpenTurnDiff: onOpenTurnDiffStable, onForkFromRun: onForkFromRunStable })}
+                  {...(embedded || forkCompactionReasons === undefined
+                    ? {}
+                    : {
+                        forkCompaction: {
+                          reasons: forkCompactionReasons,
+                          start: onForkAndCompactStable,
+                        },
+                      })}
                   onOpenThread={onOpenRelatedThreadStable}
                   parentThreadLink={parentThreadLink}
                   workflowOpening={workflowOpening}
@@ -3672,9 +3728,13 @@ export default function ChatView(props: ChatViewProps) {
                                           ? "Sending feedback"
                                           : threadDetailLoading
                                             ? "Messages loading"
-                                            : worktreeSetupBlocksSend
-                                              ? "Preparing worktree"
-                                              : projectCloneSendBlockReason
+                                            : pendingForkCompaction !== undefined
+                                              ? pendingForkCompaction.status === "running"
+                                                ? "Summarizing the history…"
+                                                : "Retry the summary, or continue with the full history"
+                                              : worktreeSetupBlocksSend
+                                                ? "Preparing worktree"
+                                                : projectCloneSendBlockReason
                                 }
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 bannerItems={

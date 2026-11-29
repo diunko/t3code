@@ -227,6 +227,18 @@ export interface ForkThreadFromRunInput extends CommandMetadata {
   readonly title?: string;
 }
 
+export interface ForkAndCompactInput extends CommandMetadata {
+  readonly sourceThreadId: ThreadId;
+  readonly targetThreadId: ThreadId;
+  /** Everything before this message is summarized; it and everything after stay verbatim. */
+  readonly messageId: MessageId;
+  readonly title?: string;
+}
+
+export interface ResolveForkCompactionInput extends ThreadCommandInput {
+  readonly choice: "retry" | "full_history";
+}
+
 export interface ForkSideChatInput extends CommandMetadata {
   readonly sourceThreadId: ThreadId;
   readonly targetThreadId: ThreadId;
@@ -998,6 +1010,34 @@ export const forkThreadFromRun = Effect.fn("EnvironmentCommands.forkThreadFromRu
     ...(input.title === undefined ? {} : { title: input.title }),
   });
 });
+
+/** Forks the whole thread into one whose native session summarizes the history before a message. */
+export const forkAndCompactThread = Effect.fn("EnvironmentCommands.forkAndCompactThread")(
+  function* (input: ForkAndCompactInput) {
+    return yield* dispatch({
+      type: "thread.fork",
+      commandId: yield* allocateCommandId(input),
+      createdBy: "user",
+      creationSource: input.creationSource ?? "web",
+      sourceThreadId: input.sourceThreadId,
+      targetThreadId: input.targetThreadId,
+      sourcePoint: { type: "latest_stable" },
+      compactUpTo: { messageId: input.messageId },
+      ...(input.title === undefined ? {} : { title: input.title }),
+    });
+  },
+);
+
+export const resolveForkCompaction = Effect.fn("EnvironmentCommands.resolveForkCompaction")(
+  function* (input: ResolveForkCompactionInput) {
+    return yield* dispatch({
+      type: "thread.fork-compaction.resolve",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      choice: input.choice,
+    });
+  },
+);
 
 /** Forks the thread's latest stable point into a hidden side chat; works while it runs. */
 export const forkSideChat = Effect.fn("EnvironmentCommands.forkSideChat")(function* (

@@ -84,6 +84,13 @@ export interface TimelineRowSharedState {
   onForkFromRun:
     | ((input: { readonly sourceThreadId: ThreadId; readonly runId: RunId }) => Promise<void>)
     | undefined;
+  /** Absent hides "Fork and compact up to here"; a null reason means a prompt can be the cut. */
+  forkCompaction:
+    | {
+        readonly reasons: ReadonlyMap<MessageId, string | null>;
+        readonly start: (messageId: MessageId) => void;
+      }
+    | undefined;
   onToggleTurnFold: (runId: RunId) => void;
   onToggleAttemptFold: (attemptId: RunAttemptId) => void;
   onFileOpen: (attachment: ChatFileAttachment) => void;

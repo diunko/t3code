@@ -1,4 +1,5 @@
 import { applyThreadPullRequestLinkUpdate } from "../threadPullRequests.ts";
+import { forkCompactionMarkerItemId, forkCompactionMarkerTurnItem } from "@t3tools/contracts";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
@@ -416,6 +417,35 @@ export function applyOrchestrationV2ProjectionEvent(
       return { ...base, contextHandoffs: upsertEntity(base.contextHandoffs, event.payload) };
     case "context-transfer.created":
     case "context-transfer.updated":
-      return { ...base, contextTransfers: upsertEntity(base.contextTransfers, event.payload) };
+      return withForkCompactionMarker({
+        ...base,
+        contextTransfers: upsertEntity(base.contextTransfers, event.payload),
+      });
   }
+}
+
+/** The server builds the marker when it reads the thread; transfer updates keep it current. */
+function withForkCompactionMarker(
+  projection: OrchestrationV2ThreadProjection,
+): OrchestrationV2ThreadProjection {
+  const markerId = forkCompactionMarkerItemId(projection.thread.id);
+  const index = projection.visibleTurnItems.findIndex((row) => row.sourceItemId === markerId);
+  if (index < 0) return projection;
+  const transfer = projection.contextTransfers.findLast(
+    (candidate) => candidate.type === "fork" && candidate.targetThreadId === projection.thread.id,
+  );
+  const marker =
+    transfer === undefined
+      ? undefined
+      : forkCompactionMarkerTurnItem(projection.thread.id, transfer);
+  return {
+    ...projection,
+    visibleTurnItems:
+      marker === undefined
+        ? removeVisibleItem(projection.visibleTurnItems, markerId)
+        : replaceProjectionArrayItem(projection.visibleTurnItems, index, {
+            ...projection.visibleTurnItems[index]!,
+            item: marker,
+          }),
+  };
 }

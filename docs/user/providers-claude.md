@@ -65,6 +65,16 @@ from it summarizes first. The cache lasts about an hour on a Claude
 subscription and 5 minutes with an API key, Bedrock, or Vertex. See [commands and skills](./composer.md#commands-and-skills) for using
 composer commands.
 
+To shrink only the older part of a thread, choose **Fork and compact up to here** on
+one of your messages (web and desktop). T3 Code opens a fork right away and
+summarizes everything before that message in the background; the message and
+everything after it stay word for word. A **Summarized up to here** marker shows the
+progress, then the token counts and the summary. You can send in the fork once the
+summary is ready. If it fails, retry it or continue with the full history. The
+original thread is never changed; delete the fork to undo. The action is off for
+messages from before a provider switch or an earlier compaction, since Claude no
+longer holds those messages as its own conversation.
+
 **Compact idle threads** in **Settings > Providers > Advanced** controls this for threads
 over 200,000 tokens. Each Claude provider's settings can override it:
 

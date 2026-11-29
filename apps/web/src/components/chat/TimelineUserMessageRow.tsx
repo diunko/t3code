@@ -34,6 +34,7 @@ import {
   type LucideIcon,
   MessagesSquareIcon,
   Redo2Icon,
+  Minimize2Icon,
   PencilIcon,
 } from "lucide-react";
 import { Link as LinkIconNode } from "lucide";
@@ -348,6 +349,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
               {typeof revertTurnCount === "number" && (
                 <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
               )}
+              <ForkAndCompactButton messageId={row.message.id} />
               <MessageCopyButton text={text} variant="ghost" />
               {promptLink !== null && (
                 <MessageCopyButton
@@ -800,6 +802,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         {typeof revertTurnCount === "number" && (
           <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
         )}
+        <ForkAndCompactButton messageId={row.message.id} />
         {copyText && (
           <MessageCopyButton
             text={contextClipboardFragment ? copyText : plainText}
@@ -1102,6 +1105,33 @@ function RevertUserMessageButton({
         <PencilIcon className="size-3" />
       </TooltipTrigger>
       <TooltipPopup side="top">Edit from here</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+function ForkAndCompactButton({ messageId }: { messageId: MessageId }) {
+  const ctx = use(TimelineRowCtx);
+  const reason = ctx.forkCompaction?.reasons.get(messageId);
+  if (ctx.forkCompaction === undefined || reason === undefined) return null;
+  const label = "Fork and compact up to here";
+  const start = ctx.forkCompaction.start;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={reason !== null}
+            onClick={() => start(messageId)}
+            aria-label={label}
+          />
+        }
+      >
+        <Minimize2Icon className="size-3" />
+      </TooltipTrigger>
+      <TooltipPopup side="top">{reason === null ? label : `${label}: ${reason}`}</TooltipPopup>
     </Tooltip>
   );
 }

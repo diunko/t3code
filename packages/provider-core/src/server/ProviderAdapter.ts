@@ -433,7 +433,22 @@ export class ProviderAdapterSessionStoppedError extends Schema.TaggedError<Provi
   }
 }
 
+/** `reason` is shown to the user on the fork's marker. */
+export class ProviderAdapterCompactForkError extends Schema.TaggedError<ProviderAdapterCompactForkError>()(
+  "ProviderAdapterCompactForkError",
+  {
+    driver: ProviderDriverKind,
+    reason: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return this.reason;
+  }
+}
+
 export const ProviderAdapterV2Error = Schema.Union([
+  ProviderAdapterCompactForkError,
   ProviderAdapterCapabilitiesError,
   ProviderAdapterOpenSessionError,
   ProviderAdapterCloseSessionError,
@@ -553,6 +568,28 @@ export interface ProviderAdapterV2ForkThreadInput {
   readonly ownerNodeId?: NodeId;
   readonly modelSelection?: ModelSelection;
   readonly runtimePolicy?: ProviderAdapterV2RuntimePolicy;
+}
+
+export interface ProviderAdapterV2CompactForkInput {
+  /** Stable across effect retries, so a retry finds the session it already built. */
+  readonly requestId: string;
+  /** The source's provider thread at the fork point first, then up its `forkedFrom` chain. */
+  readonly providerThreadChain: ReadonlyArray<OrchestrationV2ProviderThread>;
+  /** The last turn before the chosen message; the summary covers everything through it. */
+  readonly cutTurn: OrchestrationV2ProviderTurn;
+  /** The fork point's turn; the kept part ends with it. */
+  readonly headTurn: OrchestrationV2ProviderTurn;
+  readonly cutMessageText: string;
+  readonly appThread: OrchestrationV2AppThread;
+  readonly modelSelection: ModelSelection;
+  readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
+}
+
+export interface ProviderAdapterV2CompactForkResult {
+  readonly nativeThreadId: string;
+  readonly headMessageId: string;
+  readonly summary: string;
+  readonly tokensAfter?: number;
 }
 
 export interface ProviderAdapterV2EventSubscription {
@@ -691,6 +728,17 @@ export interface ProviderAdapterV2SessionRuntime {
   ) => Effect.Effect<ProviderAdapterV2ThreadSnapshot, ProviderAdapterV2Error>;
   readonly forkThread: (
     input: ProviderAdapterV2ForkThreadInput,
+  ) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterV2Error>;
+  /** Present only where `supportsPartialCompaction`: builds a summarized copy of the source. */
+  readonly compactFork?: (
+    input: ProviderAdapterV2CompactForkInput,
+  ) => Effect.Effect<ProviderAdapterV2CompactForkResult, ProviderAdapterV2Error>;
+  /** Adopts a session `compactFork` built as the fork's provider thread, in place of `forkThread`. */
+  readonly attachPreparedFork?: (
+    input: ProviderAdapterV2ForkThreadInput & {
+      readonly nativeThreadId: string;
+      readonly headMessageId: string;
+    },
   ) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterV2Error>;
 }
 

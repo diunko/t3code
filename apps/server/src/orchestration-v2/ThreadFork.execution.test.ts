@@ -1311,3 +1311,263 @@ it.effect("merge-back rejects a second fork's context until the first is consume
     );
   }).pipe(Effect.provide(forkCases[0]!.layer)),
 );
+
+/** The ids of the outbox effects `effect` queued, read off the statements it ran. */
+const queuedEffectIds = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+  const ids: Array<unknown> = [];
+  const record: Statement.Transformer = (statement) => {
+    const [query, params] = statement.compile();
+    if (query.includes("INSERT INTO orchestration_v2_effect_outbox")) ids.push(...params);
+    return Effect.succeed(statement);
+  };
+  return effect.pipe(Effect.provideService(Statement.CurrentTransformer, record), Effect.as(ids));
+};
+
+it.effect(
+  "a compacting fork blocks sends until its summary completes, retries, or is dropped",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parentId = ThreadId.make("compact-fork-parent");
+      const childId = ThreadId.make("compact-fork-child");
+      const cutMessageId = MessageId.make("compact-fork-second:message");
+      yield* createParent(parentId);
+      yield* writeParentRun({
+        threadId: parentId,
+        runId: RunId.make("compact-fork-first"),
+        ordinal: 1,
+        status: "completed",
+        text: "First",
+        stable: true,
+      });
+      yield* writeParentRun({
+        threadId: parentId,
+        runId: RunId.make("compact-fork-second"),
+        ordinal: 2,
+        status: "completed",
+        text: "Second",
+        stable: true,
+      });
+      const forked = yield* queuedEffectIds(
+        orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make("compact-fork"),
+          sourceThreadId: parentId,
+          targetThreadId: childId,
+          sourcePoint: { type: "latest_stable" },
+          compactUpTo: { messageId: cutMessageId },
+          createdBy: "user",
+          creationSource: "web",
+        }),
+      );
+      assert.include(forked, "effect:compact-fork:fork.compact");
+      const send = (commandId: string) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(commandId),
+          threadId: childId,
+          messageId: MessageId.make(commandId),
+          text: "Continue",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      const resolve = (commandId: string, choice: "retry" | "full_history") =>
+        orchestrator.dispatch({
+          type: "thread.fork-compaction.resolve",
+          commandId: CommandId.make(commandId),
+          threadId: childId,
+          choice,
+        });
+      const fail = (requestId: string, commandId: string) =>
+        orchestrator.dispatch({
+          type: "thread.fork-compaction.fail",
+          commandId: CommandId.make(commandId),
+          threadId: childId,
+          requestId: CommandId.make(requestId),
+          message: "No summary",
+        });
+      const state = Effect.gen(function* () {
+        const child = yield* orchestrator.getThreadProjection(childId);
+        return {
+          compaction: child.contextTransfers[0]?.compaction,
+          rows: child.visibleTurnItems.map((row) =>
+            row.item.type === "compaction" ? `marker:${row.item.status}` : row.item.id,
+          ),
+        };
+      });
+
+      const running = yield* state;
+      assert.deepEqual(running.compaction, {
+        status: "running",
+        requestId: CommandId.make("compact-fork"),
+        cutMessageId,
+      });
+      // Just before the chosen message, among the inherited rows.
+      assert.deepEqual(running.rows, [
+        TurnItemId.make("compact-fork-first:item"),
+        "marker:running",
+        TurnItemId.make("compact-fork-second:item"),
+        TurnItemId.make(`turn-item:fork:${childId}`),
+      ]);
+      const whileRunning = yield* send("send-while-running").pipe(Effect.flip);
+      assert.include(String(whileRunning.cause), "summarizing");
+      const earlyRetry = yield* resolve("early-retry", "retry").pipe(Effect.flip);
+      assert.include(String(earlyRetry.cause), "failed");
+
+      yield* fail("compact-fork", "first-failure");
+      assert.equal((yield* state).compaction?.status, "failed");
+      const whileFailed = yield* send("send-while-failed").pipe(Effect.flip);
+      assert.include(String(whileFailed.cause), "Retry");
+      const queued = yield* queuedEffectIds(resolve("retry", "retry"));
+      assert.deepEqual((yield* state).compaction, {
+        status: "running",
+        requestId: CommandId.make("retry"),
+        cutMessageId,
+      });
+      assert.include(queued, "effect:retry:fork.compact");
+      // The first attempt's late result no longer applies.
+      const stale = yield* fail("compact-fork", "late-failure").pipe(Effect.flip);
+      assert.include(String(stale.cause), "no longer");
+
+      yield* orchestrator.dispatch({
+        type: "thread.fork-compaction.complete",
+        commandId: CommandId.make("retry:complete"),
+        threadId: childId,
+        requestId: CommandId.make("retry"),
+        nativeSessionId: "compacted-session",
+        headMessageId: "compacted-head",
+        summary: "Earlier work",
+        tokensAfter: 1_000,
+      });
+      const completed = yield* state;
+      assert.deepEqual(completed.compaction, {
+        status: "completed",
+        requestId: CommandId.make("retry"),
+        cutMessageId,
+        nativeSessionId: "compacted-session",
+        headMessageId: "compacted-head",
+        summary: "Earlier work",
+        tokensAfter: 1_000,
+      });
+      assert.include(completed.rows, "marker:completed");
+      const lateDiscard = yield* resolve("late-full-history", "full_history").pipe(Effect.flip);
+      assert.include(String(lateDiscard.cause), "already finished");
+      // The prepared session doesn't need an idle source, so a busy one must not demote it.
+      yield* writeParentRun({
+        threadId: parentId,
+        runId: RunId.make("compact-fork-third"),
+        ordinal: 3,
+        status: "running",
+        text: "Third",
+      });
+      yield* send("send-when-ready");
+      const sent = (yield* orchestrator.getThreadProjection(childId)).contextTransfers[0];
+      assert.equal(sent?.status, "pending");
+      assert.isNull(sent?.resolution);
+    }).pipe(Effect.provide(forkCases[0]!.layer)),
+);
+
+it.effect("continuing with the full history makes a failed compacting fork a plain fork", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const parentId = ThreadId.make("compact-discard-parent");
+    const childId = ThreadId.make("compact-discard-child");
+    yield* createParent(parentId);
+    yield* writeParentRun({
+      threadId: parentId,
+      runId: RunId.make("compact-discard-run"),
+      ordinal: 1,
+      status: "completed",
+      text: "Only",
+      stable: true,
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("compact-discard"),
+      sourceThreadId: parentId,
+      targetThreadId: childId,
+      sourcePoint: { type: "latest_stable" },
+      compactUpTo: { messageId: MessageId.make("compact-discard-run:message") },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.fork-compaction.fail",
+      commandId: CommandId.make("compact-discard:failed"),
+      threadId: childId,
+      requestId: CommandId.make("compact-discard"),
+      message: "There's nothing before this message to summarize.",
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.fork-compaction.resolve",
+      commandId: CommandId.make("compact-discard:full"),
+      threadId: childId,
+      choice: "full_history",
+    });
+    const child = yield* orchestrator.getThreadProjection(childId);
+    assert.isUndefined(child.contextTransfers[0]?.compaction);
+    assert.isFalse(child.visibleTurnItems.some((row) => row.item.type === "compaction"));
+    assert.equal(child.contextTransfers[0]?.status, "pending");
+  }).pipe(Effect.provide(forkCases[0]!.layer)),
+);
+
+it.effect("a compacting fork whose source was rewound past the fork point is refused", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const parentId = ThreadId.make("compact-rewound-parent");
+    const childId = ThreadId.make("compact-rewound-child");
+    const forkPointId = RunId.make("compact-rewound-second");
+    yield* createParent(parentId);
+    yield* writeParentRun({
+      threadId: parentId,
+      runId: RunId.make("compact-rewound-first"),
+      ordinal: 1,
+      status: "completed",
+      text: "First",
+      stable: true,
+    });
+    yield* writeParentRun({
+      threadId: parentId,
+      runId: forkPointId,
+      ordinal: 2,
+      status: "completed",
+      text: "Second",
+      stable: true,
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("compact-rewound"),
+      sourceThreadId: parentId,
+      targetThreadId: childId,
+      sourcePoint: { type: "latest_stable" },
+      compactUpTo: { messageId: MessageId.make(`${forkPointId}:message`) },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const forkPoint = (yield* orchestrator.getThreadProjection(parentId)).runs.find(
+      (run) => run.id === forkPointId,
+    )!;
+    // The fork still carries the rolled-back run, so its history can't be rebuilt from the source.
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("compact-rewound-rolled-back"),
+          type: "run.updated",
+          threadId: parentId,
+          runId: forkPointId,
+          occurredAt: yield* DateTime.now,
+          payload: { ...forkPoint, status: "rolled_back" },
+        },
+      ],
+    });
+    yield* worker.drain();
+    const compaction = (yield* orchestrator.getThreadProjection(childId)).contextTransfers[0]
+      ?.compaction;
+    assert.equal(compaction?.status, "failed");
+    assert.include(compaction?.message ?? "", "rewound");
+  }).pipe(Effect.provide(forkCases[0]!.layer)),
+);

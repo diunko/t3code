@@ -59,17 +59,28 @@ export function latestProviderTurnTokenUsage(
   if (latest !== null || projection == null || providerThread?.contextUsage != null) return latest;
   const forkedFrom = projection.thread.forkedFrom;
   if (forkedFrom?.type !== "run") return null;
-  return (
-    projection.contextTransfers.find(
-      (transfer) =>
-        transfer.type === "fork" &&
-        transfer.targetThreadId === projection.thread.id &&
-        transfer.sourceThreadId === forkedFrom.threadId &&
-        transfer.sourcePoint.runId === forkedFrom.runId &&
-        transfer.sourceProviderInstanceId === projection.thread.modelSelection.instanceId &&
-        (transfer.status === "pending" || transfer.resolution?.strategy === "native_fork"),
-    )?.sourceTokenUsage ?? null
+  const transfer = projection.contextTransfers.find(
+    (candidate) =>
+      candidate.type === "fork" &&
+      candidate.targetThreadId === projection.thread.id &&
+      candidate.sourceThreadId === forkedFrom.threadId &&
+      candidate.sourcePoint.runId === forkedFrom.runId &&
+      candidate.sourceProviderInstanceId === projection.thread.modelSelection.instanceId &&
+      (candidate.status === "pending" || candidate.resolution?.strategy === "native_fork"),
   );
+  const source = transfer?.sourceTokenUsage;
+  const tokensAfter =
+    transfer?.compaction?.status === "completed" ? transfer.compaction.tokensAfter : undefined;
+  if (source === undefined || tokensAfter === undefined) return source ?? null;
+  // The compacted session is smaller than its source and has no cached prefix yet.
+  return {
+    usedTokens: tokensAfter,
+    ...(source.maxTokens === undefined ? {} : { maxTokens: source.maxTokens }),
+    ...(source.autoCompactThreshold === undefined
+      ? {}
+      : { autoCompactThreshold: source.autoCompactThreshold }),
+    updatedAt: source.updatedAt,
+  };
 }
 
 export function deriveLatestContextWindowSnapshot(

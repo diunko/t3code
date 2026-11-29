@@ -1,7 +1,8 @@
 # 02 · Design: "Fork and compact up to here"
 
-Status: agreed design, not implemented. Background is in [01](./01-claude-partial-compaction.md).
-Code pointers are in [04](./04-implementation-notes.md).
+Status: implemented on `du-local`; deviations from the first draft are marked **Built:**.
+Background is in [01](./01-claude-partial-compaction.md). Code pointers are in
+[04](./04-implementation-notes.md).
 
 ## Behavior
 
@@ -59,8 +60,10 @@ The action is enabled on X only if all of these hold:
 
    Exact ID matches only.
 2. **In the live chain.** The resolved entry is in `getSessionMessages` for this session, Claude's
-   own reader. This rules out points before an earlier compaction, and branches abandoned by
-   rewinds.
+   own reader. This rules out branches abandoned by rewinds.
+   **Built:** on real data `getSessionMessages` still listed messages from before a compaction
+   boundary. The guard for that case is the raw `parentUuid` walk from the head back to the cut:
+   it stops at the boundary (`parentUuid: null`), and the request is refused.
 3. **Independent confirmation.** In that chain, the first user prompt after the cut is X. Compare
    text after the normalization described in 04. This catches mistakes the ID path could make in
    ways we didn't foresee.
@@ -78,7 +81,11 @@ The action is enabled on X only if all of these hold:
 
 **Verified on real data.** In a fork of a fork-free parent, all 8 of the parent's turn cursors
 resolved through `forkedFrom` in the fork's session. In each case the next prompt was the next
-run's message. A fork of a fork (two hops) isn't verified yet; do so during implementation.
+run's message. **Built:** a three-hop chain (fork of a fork of a fork) resolves too: each copy's
+`forkedFrom` names the immediate parent session and that parent's copy, never the original, so
+the resolver walks one exact hop per level. T3's provider-thread `forkedFrom` chain matched the
+session chain one to one. On one real thread, every one of 71 eligible cut points resolved and
+passed text confirmation, including messages with images, contexts and quotes.
 
 The server checks these conditions when the user acts, not only when the menu is drawn. The menu
 can use a cheaper check (see 04), but the server is the authority.
@@ -93,7 +100,7 @@ Each step reuses an existing pattern.
 | Work | A new effect kind, for example `fork.compact`. `EffectWorker` calls the Claude adapter to resolve the cut, summarize, build and verify, then dispatches a result command: `context-transfer.compaction.complete` or `.fail`. | `provider-thread.rollback` is an adapter operation outside any run, with failures reported back through `checkpoint.rollback.fail`. `thread-title.generate` is a model call outside a run. |
 | State | The fork's transfer record holds the compaction state, and projections stream it to every client. | The thread fields `titleRegeneration`, `rollbackRequestId` and `rollbackFailure`, which web and mobile sidebars already show. |
 | First send | Fork resolution in `ProviderTurnStartService` (where `session.forkThread` is called today) gets a branch: when a compacted session is ready, attach it as the fork's provider thread instead of calling `forkThread`. | The existing native-fork and portable-handoff branches in the same place. |
-| Sending while it runs | The send waits for the compaction. | Sends wait behind worktree setup (`sendQueuesBehindSetup`). |
+| Sending while it runs | **Built:** dispatch refuses the send with a reason, and the composer is blocked until the summary is ready. | Worktree setup queues sends behind a `preparing` run; a fork has no run to queue behind, and queuing would need new hold-and-release machinery in `message.dispatch`. |
 
 This departs on purpose from "forks resolve lazily", which exists to avoid wasted work. Here the
 user explicitly asked for the result, and wants to read the summary before sending.
@@ -106,12 +113,15 @@ user explicitly asked for the result, and wants to read the summary before sendi
   server would quietly ignore `compactUpTo` and make a plain fork.
 - **Request:** `thread.fork` gains `compactUpTo?: { messageId }`.
 - **State:** the transfer record gains an optional `compaction`:
-  - running: `requestId`, `cutMessageId`, `startedAt`;
-  - completed: adds `nativeSessionId`, `summary`, `tokensBefore`, `tokensAfter`, `completedAt`;
+  - running: `status`, `requestId`, `cutMessageId`, `tokensBefore`;
+  - completed: adds `nativeSessionId`, `headMessageId`, `summary`, `tokensAfter`;
   - failed: adds `message`.
 
-  These are additive optional fields, so old payloads still decode.
-- New commands report the result, and `context-transfer.updated` carries the new state.
+  These are additive optional fields, so old payloads still decode. **Built:** no timestamps of
+  its own; the transfer's `updatedAt` marks when the current attempt started or settled.
+- **Built:** internal commands `thread.fork-compaction.complete` / `.fail` report the result; the
+  client command `thread.fork-compaction.resolve` with `choice: "retry" | "full_history"` is the
+  way out of a failure. `context-transfer.updated` carries the new state.
 
 ### Adapter
 
@@ -121,7 +131,10 @@ Claude:
 - **Resolve and check the cut** per the rules above.
 - **Close any live query on the source**, as `forkThread` does.
 - **The summary call** uses the thread's own query options, so the cached prompt prefix matches,
-  and refuses every tool call. See 01 §4 and 04.
+  and refuses every tool call. See 01 §4 and 04. **Built:** `canUseTool` alone isn't enough:
+  settings allow rules and a bypass permission mode skip it. The call also forces
+  `permissionMode: "default"` and adds a `PreToolUse` hook that denies, neither of which changes
+  the prompt.
 - **Build the session and verify it** (01 §3). Remove `usage` from copied assistant entries.
 - **Return** the new session ID, the summary text, the token counts, and the ID of the last kept
   entry (the fork's head).

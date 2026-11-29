@@ -2628,6 +2628,209 @@ describe("ClaudeAdapterV2 native fork", () => {
       ),
     ),
   );
+
+  it.effect("builds a compacted fork once, with no tool able to run while it summarizes", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const configDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-claude-v2-compact-",
+        });
+        const projectDir = path.join(configDir, "projects", "-workspace");
+        yield* fileSystem.makeDirectory(projectDir, { recursive: true });
+        const row = (uuid: string, parentUuid: string | null, type: string, content: unknown) => ({
+          uuid,
+          parentUuid,
+          type,
+          sessionId: "source-native-session",
+          cwd: "/workspace",
+          message: { role: type, content, ...(type === "assistant" ? { usage: {} } : {}) },
+        });
+        yield* fileSystem.writeFileString(
+          path.join(projectDir, "source-native-session.jsonl"),
+          [
+            row("u1", null, "user", "Plan it"),
+            row("a1", "u1", "assistant", [{ type: "text", text: "Planned." }]),
+            row("u2", "a1", "user", "Build it"),
+            row("a2", "u2", "assistant", [{ type: "text", text: "Built." }]),
+          ]
+            .map((entry) => JSON.stringify(entry))
+            .join("\n"),
+        );
+        // Claude's reader, cut down: the parent chain from the newest entry.
+        const sessionMessages = (input: { readonly sessionId: string }) =>
+          fileSystem.readFileString(path.join(projectDir, `${input.sessionId}.jsonl`)).pipe(
+            Effect.map((text) => {
+              const entries = text
+                .trim()
+                .split("\n")
+                .map((line) => JSON.parse(line) as Record<string, unknown>);
+              const byId = new Map(entries.map((entry) => [entry.uuid, entry]));
+              const chain: Array<{ type: string; uuid: string; message: unknown }> = [];
+              for (let entry = entries.at(-1); entry !== undefined;) {
+                chain.unshift({
+                  type: entry.type as string,
+                  uuid: entry.uuid as string,
+                  message: entry.message,
+                });
+                entry = byId.get(entry.parentUuid);
+              }
+              return chain;
+            }),
+            Effect.orDie,
+          );
+        const opened: Array<ClaudeAdapterV2.ClaudeAgentSdkQueryOptions> = [];
+        const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+          instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+          settings: DEFAULT_CLAUDE_SETTINGS,
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+          attachmentsDir: configDir,
+          fileSystem,
+          path,
+          random: yield* SecureRandom.SecureRandom,
+          idAllocator: yield* IdAllocator.IdAllocatorV2,
+          queryRunner: {
+            allocateSessionId: Effect.succeed("source-native-session"),
+            open: (input) =>
+              Effect.sync(() => {
+                opened.push(input.options);
+                const reply = {
+                  type: "assistant",
+                  message: { content: [{ type: "text", text: "<summary>Planned it.</summary>" }] },
+                } as unknown as SDKMessage;
+                const result = { type: "result" } as unknown as SDKMessage;
+                return {
+                  messages: Stream.make(reply, result),
+                  offer: () => Effect.void,
+                  setModel: () => Effect.void,
+                  applyFlagSettings: () => Effect.void,
+                  setPermissionMode: () => Effect.void,
+                  backgroundTasks: () => Effect.succeed(false),
+                  mcpServerStatus: Effect.succeed([]),
+                  readMcpResource: () => Effect.die("unexpected MCP resource read"),
+                  callMcpTool: () => Effect.die("unexpected MCP tool call"),
+                  listPermissionRules: Effect.die("unexpected permission rules read"),
+                  stopTask: () => Effect.void,
+                  interrupt: Effect.void,
+                  contextTokens: Effect.succeed(1_234),
+                  close: Effect.void,
+                };
+              }),
+            forkSession: () => Effect.die("unused forkSession"),
+            subagentLaunchToolUseId: () => Effect.succeed(null),
+            sessionMessages,
+            assertComplete: Effect.void,
+          },
+        });
+        const modelSelection = {
+          instanceId: ProviderInstanceId.make(ClaudeAdapterV2.CLAUDE_PROVIDER),
+          model: "claude-sonnet-4-6",
+        };
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/workspace",
+        });
+        const threadId = ThreadId.make("thread-claude-compact-source");
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-claude-compact"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const now = yield* DateTime.now;
+        const turn = (id: string, cursor: string, ordinal: number) => ({
+          id: ProviderTurnId.make(id),
+          providerThreadId: providerThread.id,
+          nodeId: NodeId.make(`node-${id}`),
+          runAttemptId: RunAttemptId.make(`attempt-${id}`),
+          nativeTurnRef: {
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeId: cursor,
+            strength: "weak" as const,
+          },
+          ordinal,
+          status: "completed" as const,
+          startedAt: now,
+          completedAt: now,
+        });
+        const compact = runtime.compactFork!({
+          requestId: "compact-request",
+          providerThreadChain: [providerThread],
+          cutTurn: turn("turn-1", "a1", 1),
+          headTurn: turn("turn-2", "a2", 2),
+          cutMessageText: "Build it",
+          appThread: {
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId: ProjectId.make("project-claude-compact"),
+            title: "Claude compact source",
+            providerInstanceId: modelSelection.instanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: providerThread.id,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+          modelSelection,
+          runtimePolicy,
+        });
+
+        const first = yield* compact;
+        const summaryCalls = () => opened.filter((options) => options.resumeSessionAt === "a1");
+        assert.deepEqual(first, {
+          nativeThreadId: first.nativeThreadId,
+          headMessageId: first.headMessageId,
+          summary: "Planned it.",
+          tokensAfter: 1_234,
+        });
+        assert.lengthOf(summaryCalls(), 1);
+        assert.deepInclude(summaryCalls()[0], {
+          resume: "source-native-session",
+          forkSession: true,
+          persistSession: false,
+          maxTurns: 1,
+          permissionMode: "default",
+        });
+        assert.lengthOf(summaryCalls()[0]?.hooks?.PreToolUse ?? [], 1);
+        const built = (yield* sessionMessages({ sessionId: first.nativeThreadId })).map(
+          (message) => message.uuid,
+        );
+        assert.lengthOf(built, 3);
+        assert.equal(built.at(-1), first.headMessageId);
+
+        // An effect retry finds the session it built and makes no second summary call.
+        assert.deepEqual(yield* compact, first);
+        assert.lengthOf(summaryCalls(), 1);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
 });
 
 function makeFakeClaudeCli(answerSetServers = true) {

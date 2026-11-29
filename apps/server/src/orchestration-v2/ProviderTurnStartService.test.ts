@@ -4,6 +4,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
 import {
   CheckpointScopeId,
+  CommandId,
   ContextHandoffId,
   ContextTransferId,
   GitCommandError,
@@ -301,6 +302,8 @@ function makeLocalCommandHarness(input: {
   readonly sideChat?: {
     readonly contextRun: "current" | "failed" | "cancelled" | "delivered";
     readonly nativeForkFrom?: "idle" | "busy";
+    /** The planned fork has a completed compaction, so the prepared session is attached. */
+    readonly compacted?: boolean;
     readonly switchedProvider?: boolean;
     readonly threadRuntimeMode?: OrchestrationV2ThreadProjection["thread"]["runtimeMode"];
   };
@@ -617,6 +620,18 @@ function makeLocalCommandHarness(input: {
                 createdAt: now,
                 updatedAt: now,
                 consumedAt: null,
+                ...(input.sideChat.compacted === true
+                  ? {
+                      compaction: {
+                        status: "completed" as const,
+                        requestId: CommandId.make("compact-request"),
+                        cutMessageId: MessageId.make("compact-cut"),
+                        nativeSessionId: "compacted-native",
+                        headMessageId: "compacted-head",
+                        summary: "Earlier work",
+                      },
+                    }
+                  : {}),
               },
             ],
       contextHandoffs: [
@@ -795,12 +810,28 @@ function makeLocalCommandHarness(input: {
   const forkThread = vi.fn((_fork: ProviderAdapter.ProviderAdapterV2ForkThreadInput) =>
     Effect.succeed(sideChatThread),
   );
+  const attachPreparedFork = vi.fn(
+    (
+      attach: ProviderAdapter.ProviderAdapterV2ForkThreadInput & {
+        readonly nativeThreadId: string;
+      },
+    ) =>
+      Effect.succeed({
+        ...sideChatThread,
+        nativeThreadRef: {
+          driver: providerThread.driver,
+          nativeId: attach.nativeThreadId,
+          strength: "strong" as const,
+        },
+      }),
+  );
   const sideChatSession = {
     driver: providerThread.driver,
     providerSession,
     ensureThread: () => Effect.succeed(sideChatThread),
     resumeThread: () => Effect.succeed(sideChatThread),
     forkThread,
+    attachPreparedFork,
     startTurn,
   };
   const open = vi.fn(() =>
@@ -1021,6 +1052,7 @@ function makeLocalCommandHarness(input: {
     startRootRun,
     startTurn,
     forkThread,
+    attachPreparedFork,
     interruptTurn,
     tryHandlePromptCommand,
     events,
@@ -1335,6 +1367,42 @@ effectIt.effect.each([
         !forks,
       );
       expect(harness.projection().providerThreads[0]?.handoffIds).toEqual(handoffIds);
+    }),
+);
+
+// A prepared session doesn't touch the parent's native conversation, so it is used even when busy.
+effectIt.effect.each(["idle", "busy"] as const)(
+  "attaches a compacted fork's prepared session instead of forking when the parent is %s",
+  (nativeForkFrom) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "What is the main thread doing?",
+        sideChat: { contextRun: "current", nativeForkFrom, compacted: true },
+      });
+
+      yield* harness.start;
+
+      expect(harness.forkThread).not.toHaveBeenCalled();
+      expect(harness.attachPreparedFork).toHaveBeenCalledWith(
+        expect.objectContaining({
+          nativeThreadId: "compacted-native",
+          headMessageId: "compacted-head",
+        }),
+      );
+      expect(harness.projection().contextTransfers).toMatchObject([
+        {
+          id: "side-chat-fork",
+          status: "consumed",
+          resolution: {
+            strategy: "native_fork",
+            providerThreadRef: { nativeId: "compacted-native" },
+          },
+          compaction: { status: "completed" },
+        },
+      ]);
+      expect(harness.startTurn.mock.calls[0]?.[0].message.text.includes("PARENT_HISTORY")).toBe(
+        false,
+      );
     }),
 );
 

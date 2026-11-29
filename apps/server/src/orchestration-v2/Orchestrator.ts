@@ -604,6 +604,9 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.user-input.dismiss":
     case "checkpoint.rollback":
     case "checkpoint.rollback.fail":
+    case "thread.fork-compaction.resolve":
+    case "thread.fork-compaction.complete":
+    case "thread.fork-compaction.fail":
     case "thread.background-work.settle":
     case "thread.interrupt.unresponsive":
     case "thread.stop":
@@ -651,6 +654,18 @@ function pendingThreadTitleGenerationEffect(
     commandId,
     threadId,
     request: { type: "thread-title.generate", kind },
+  };
+}
+
+function forkCompactionEffect(
+  requestId: CommandId,
+  threadId: ThreadId,
+): PendingOrchestrationEffectV2 {
+  return {
+    id: `effect:${requestId}:fork.compact`,
+    commandId: requestId,
+    threadId,
+    request: { type: "fork.compact" },
   };
 }
 
@@ -4576,6 +4591,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const dispatchThreadFork = Effect.fn("orchestrationV2.dispatch.threadFork")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "thread.fork" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.command_id": command.commandId,
@@ -4651,6 +4667,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const sourceProviderThread =
       sourceRun === null ? undefined : providerThreadForRun(sourceProjection, sourceRun);
+    if (command.compactUpTo !== undefined) {
+      // The adapter checks the cut itself when the effect runs; these need no provider.
+      const refusal =
+        command.sideChat === true
+          ? "Side chats can't be compacted."
+          : sourceProviderThread === undefined
+            ? "This thread has no provider history to compact."
+            : sourceProjection.runs.some(isActiveRun)
+              ? "Wait for the thread to finish before compacting it."
+              : undefined;
+      if (refusal !== undefined) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: refusal,
+        });
+      }
+    }
     const now = command.createdAt ?? (yield* DateTime.now);
     const emitEvent = emit(events, command);
     const transferId = yield* mapDispatchError(command)(
@@ -4695,8 +4729,116 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId: command.targetThreadId,
       providerInstanceId: transfer.sourceProviderInstanceId ?? targetThread.providerInstanceId,
       occurredAt: now,
-      payload: transfer,
+      payload:
+        command.compactUpTo === undefined
+          ? transfer
+          : {
+              ...transfer,
+              compaction: {
+                status: "running",
+                requestId: command.commandId,
+                cutMessageId: command.compactUpTo.messageId,
+                ...(transfer.sourceTokenUsage === undefined
+                  ? {}
+                  : { tokensBefore: transfer.sourceTokenUsage.usedTokens }),
+              },
+            },
     });
+    if (command.compactUpTo !== undefined) {
+      yield* Ref.update(effects, (existing) => [
+        ...existing,
+        forkCompactionEffect(command.commandId, command.targetThreadId),
+      ]);
+    }
+  });
+
+  const dispatchForkCompaction = Effect.fn("Orchestrator.dispatchForkCompaction")(function* (
+    command: Extract<
+      OrchestrationV2Command | OrchestrationV2InternalCommand,
+      {
+        readonly type:
+          | "thread.fork-compaction.resolve"
+          | "thread.fork-compaction.complete"
+          | "thread.fork-compaction.fail";
+      }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+  ) {
+    const projection = yield* projectionStore
+      .getThreadRecords(command.threadId, ["contextTransfers"])
+      .pipe(mapDispatchError(command));
+    const transfer = pendingForkTransferForThread(projection);
+    const compaction = transfer?.compaction;
+    const refuse = (cause: string) =>
+      new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause,
+      });
+    if (transfer === undefined || compaction === undefined) {
+      return yield* refuse(`Thread ${command.threadId} has no fork compaction to update.`);
+    }
+    if (command.type !== "thread.fork-compaction.resolve") {
+      if (compaction.status !== "running" || compaction.requestId !== command.requestId) {
+        return yield* refuse(
+          `Compaction ${command.requestId} is no longer the fork's current one.`,
+        );
+      }
+    } else if (command.choice === "retry" && compaction.status !== "failed") {
+      return yield* refuse("Only a failed compaction can be retried.");
+    } else if (command.choice === "full_history" && compaction.status === "completed") {
+      return yield* refuse("The compaction already finished; delete the fork to undo it.");
+    }
+    const now = yield* DateTime.now;
+    const { compaction: _previous, ...plain } = transfer;
+    const next: OrchestrationV2ContextTransfer =
+      command.type === "thread.fork-compaction.complete"
+        ? {
+            ...transfer,
+            compaction: {
+              ...compaction,
+              status: "completed",
+              nativeSessionId: command.nativeSessionId,
+              headMessageId: command.headMessageId,
+              summary: command.summary,
+              ...(command.tokensAfter === undefined ? {} : { tokensAfter: command.tokensAfter }),
+            },
+          }
+        : command.type === "thread.fork-compaction.fail"
+          ? {
+              ...transfer,
+              compaction: { ...compaction, status: "failed", message: command.message },
+            }
+          : command.choice === "full_history"
+            ? plain
+            : {
+                ...transfer,
+                compaction: {
+                  status: "running",
+                  requestId: command.commandId,
+                  cutMessageId: compaction.cutMessageId,
+                  ...(compaction.tokensBefore === undefined
+                    ? {}
+                    : { tokensBefore: compaction.tokensBefore }),
+                },
+              };
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "context-transfer.updated",
+      threadId: command.threadId,
+      providerInstanceId: projection.thread.providerInstanceId,
+      occurredAt: now,
+      payload: { ...next, updatedAt: now },
+    });
+    if (command.type === "thread.fork-compaction.resolve" && command.choice === "retry") {
+      yield* Ref.update(effects, (existing) => [
+        ...existing,
+        forkCompactionEffect(command.commandId, command.threadId),
+      ]);
+    }
   });
 
   const dispatchThreadMergeBack = Effect.fn("orchestrationV2.dispatch.threadMergeBack")(function* (
@@ -6451,6 +6593,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
     const pendingForkTransfer = pendingForkTransferForThread(projection);
+    // A failed compaction must not quietly become a full-history fork.
+    const forkCompaction = pendingForkTransfer?.compaction;
+    if (forkCompaction !== undefined && forkCompaction.status !== "completed") {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause:
+          forkCompaction.status === "running"
+            ? "This fork is still summarizing its history. Send once the summary is ready."
+            : "This fork's summary failed. Retry it, or continue with the full history.",
+      });
+    }
     const pendingMergeBackSourceThreadIds = new Set(
       pendingMergeBackTransfers.map((transfer) => transfer.sourceThreadId),
     );
@@ -7054,9 +7208,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               hasStrongNativeSource: sourceProviderThread?.nativeThreadRef?.strength === "strong",
               sourceRunStatus: sourceRun.status,
               fromSpecificTurn: sourceRun !== null,
-              sourceBusy: sourceRunsAfterFork.some(isActiveRun),
+              // A prepared compacted session is attached, not forked, so the source may be busy.
+              sourceBusy: forkCompaction === undefined && sourceRunsAfterFork.some(isActiveRun),
             }),
           );
+    // A portable fork would silently send the full history instead of the prepared summary.
+    if (forkCompaction !== undefined && forkExecution !== "native_fork") {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause:
+          "This fork's summarized session can only continue with the provider it was summarized for.",
+      });
+    }
     const canResolveForkNatively = forkExecution === "native_fork";
     const requiresPortableFork = forkExecution === "portable_context";
 
@@ -13732,7 +13896,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchInterruptUnresponsive(command, events);
         break;
       case "thread.fork":
-        yield* dispatchThreadFork(command, events);
+        yield* dispatchThreadFork(command, events, effects);
+        break;
+      case "thread.fork-compaction.resolve":
+      case "thread.fork-compaction.complete":
+      case "thread.fork-compaction.fail":
+        yield* dispatchForkCompaction(command, events, effects);
         break;
       case "thread.merge_back":
         yield* dispatchThreadMergeBack(command, events);

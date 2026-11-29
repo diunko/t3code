@@ -1137,6 +1137,34 @@ export const layer: Layer.Layer<
               cause: `Native fork transfer ${nativeForkTransfer.id} has no source provider execution.`,
             });
           }
+          const compaction = nativeForkTransfer.compaction;
+          if (compaction !== undefined) {
+            // Dispatch refuses sends until it completes, so anything else is a lost race.
+            if (
+              compaction.status !== "completed" ||
+              compaction.nativeSessionId === undefined ||
+              compaction.headMessageId === undefined ||
+              session.attachPreparedFork === undefined
+            ) {
+              return yield* new ProviderTurnStartError({
+                runId,
+                cause: `Fork transfer ${nativeForkTransfer.id} has no prepared compacted session.`,
+              });
+            }
+            return yield* loadFromProvider(
+              session.attachPreparedFork({
+                sourceProviderThread,
+                targetThreadId: projection.thread.id,
+                modelSelection: run.modelSelection,
+                runtimePolicy: resolvedRuntimePolicy,
+                nativeThreadId: compaction.nativeSessionId,
+                headMessageId: compaction.headMessageId,
+                ...(sourceProviderTurn === undefined
+                  ? {}
+                  : { providerTurnId: sourceProviderTurn.id }),
+              }),
+            );
+          }
           // Providers refuse to fork a busy thread, so a source that started a turn after
           // dispatch planned this fork gets the portable context dispatch gives a busy source.
           const sourceBusy = sourceProjection.runs.some(

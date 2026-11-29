@@ -579,6 +579,16 @@ type MessagesTimelineRowContent =
       expanded: boolean;
     }
   | {
+      /** A compacted fork's "Summarized up to here" marker, before the message it kept. */
+      kind: "fork-compaction";
+      id: string;
+      createdAt: string;
+      status: "running" | "completed" | "failed";
+      tokenCounts: ReturnType<typeof contextCompactionTokenCounts>;
+      summary?: string;
+      failure?: string;
+    }
+  | {
       kind: "context-compaction";
       id: string;
       createdAt: string;
@@ -1901,6 +1911,21 @@ export function deriveMessagesTimelineRows(input: {
       )
         continue;
       const compaction = timelineEntry.entry.structuredPayload;
+      if (compaction?.type === "compaction" && compaction.cutMessageId !== undefined) {
+        nextRows.push({
+          kind: "fork-compaction",
+          id: timelineEntry.id,
+          createdAt: timelineEntry.createdAt,
+          status:
+            compaction.status === "completed" || compaction.status === "failed"
+              ? compaction.status
+              : "running",
+          tokenCounts: contextCompactionTokenCounts(compaction),
+          ...(compaction.summary ? { summary: compaction.summary } : {}),
+          ...(compaction.failureMessage ? { failure: compaction.failureMessage } : {}),
+        });
+        continue;
+      }
       const compactionRunId = timelineEntry.entry.runId;
       const title = compactionTitle(compactionRunId, timelineEntry.id);
       const reason = compactionRunId == null ? undefined : compactionRuns.get(compactionRunId);
@@ -2591,6 +2616,18 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.expanded === bf.expanded &&
         anchors.length === nextAnchors.length &&
         anchors.every((id, index) => id === nextAnchors[index])
+      );
+    }
+
+    case "fork-compaction": {
+      const bf = b as typeof a;
+      return (
+        a.createdAt === bf.createdAt &&
+        a.status === bf.status &&
+        a.summary === bf.summary &&
+        a.failure === bf.failure &&
+        a.tokenCounts?.before === bf.tokenCounts?.before &&
+        a.tokenCounts?.after === bf.tokenCounts?.after
       );
     }
 

@@ -47,6 +47,7 @@ import type {
   RunAttemptId,
 } from "@t3tools/contracts";
 import {
+  forkCompactionMarkerTurnItem,
   IDLE_COMPACTION_TEXT,
   idleCompactionOf,
   OrchestrationV2AppThreadJson as OrchestrationV2AppThreadJsonSchema,
@@ -1434,6 +1435,36 @@ function visibleTurnItemsThroughRun(input: {
   return [...inheritedPrefix, ...localPrefix];
 }
 
+function forkCompactionMarkerFor(
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "contextTransfers">,
+) {
+  const transfer = projection.contextTransfers.findLast(
+    (candidate) =>
+      candidate.type === "fork" &&
+      candidate.targetThreadId === projection.thread.id &&
+      candidate.compaction !== undefined,
+  );
+  return transfer === undefined
+    ? undefined
+    : forkCompactionMarkerTurnItem(projection.thread.id, transfer);
+}
+
+/** The marker sits just before the chosen message; a window without that message has none. */
+function withForkCompactionMarker<Row extends { readonly item: { readonly type: string } }>(
+  rows: ReadonlyArray<Row>,
+  marker: ReturnType<typeof forkCompactionMarkerFor>,
+  toRow: (marker: NonNullable<ReturnType<typeof forkCompactionMarkerFor>>) => Row,
+): ReadonlyArray<Row> {
+  if (marker === undefined) return rows;
+  const index = rows.findIndex(
+    (row) =>
+      row.item.type === "user_message" &&
+      "messageId" in row.item &&
+      row.item.messageId === marker.cutMessageId,
+  );
+  return index < 0 ? rows : [...rows.slice(0, index), toRow(marker), ...rows.slice(index)];
+}
+
 // Side chats show only their own rows; the fork transfer carries the parent's context to the model.
 function inheritedRunFork(thread: Pick<OrchestrationV2AppThread, "forkedFrom" | "lineage">) {
   return thread.forkedFrom?.type === "run" && thread.lineage.sideChat !== true
@@ -1454,13 +1485,21 @@ function buildVisibleTurnItems(input: {
     return localVisibleTurnItems(input.projection);
   }
 
-  const inherited =
+  const inherited = withForkCompactionMarker(
     input.sourceProjection === null
       ? []
       : visibleTurnItemsThroughRun({
           sourceProjection: input.sourceProjection,
           sourceRunId: forkedFrom.runId,
-        });
+        }),
+    forkCompactionMarkerFor(input.projection),
+    (marker) => ({
+      visibility: "synthetic" as const,
+      sourceThreadId: input.projection.thread.id,
+      sourceItemId: marker.id,
+      item: marker,
+    }),
+  );
   const markerItem = makeForkMarkerTurnItem({
     targetProjection: input.projection,
     sourceThreadId: forkedFrom.threadId,
@@ -3922,6 +3961,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           window?.userTurnLimit !== undefined &&
           window.historyAnchor === undefined &&
           seenThreadIds.size === 0 &&
+          // A count can't tell whether the window holds the compaction marker.
+          forkCompactionMarkerFor(projection) === undefined &&
           sourceWindow !== undefined &&
           activeLocalTurnItems(projection).filter((row) => isThreadHistoryUserTurn(row.item))
             .length >= Math.max(window.userTurnLimit, THREAD_HISTORY_PAGE_POLICY.maxUserTurns)
@@ -5710,14 +5751,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       includePersistentOutput?: boolean,
     ) => Effect.Effect<
       {
-        readonly records: ProjectionRecords<"runs" | "attempts">;
+        readonly records: ProjectionRecords<"runs" | "attempts" | "contextTransfers">;
         readonly local: ReadonlyArray<TimelineIndexRow>;
         readonly visible: ReadonlyArray<TimelineIndexRow>;
       },
       ProjectionStoreV2Error
     > = Effect.fn("ProjectionStore.readTimelineIndex")(
       function* (threadId: ThreadId, seen: ReadonlySet<ThreadId>, includePersistentOutput = false) {
-        const records = yield* getThreadRecords(threadId, ["runs", "attempts"]);
+        const records = yield* getThreadRecords(threadId, ["runs", "attempts", "contextTransfers"]);
         const rows = yield* sql<{
           turn_item_id: string;
           run_id: string | null;
@@ -5825,7 +5866,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           records,
           local,
           visible: [
-            ...inherited,
+            ...withForkCompactionMarker(inherited, forkCompactionMarkerFor(records), (item) => ({
+              sourceThreadId: threadId,
+              sourceItemId: item.id,
+              visibility: "synthetic" as const,
+              item,
+              synthetic: item,
+            })),
             {
               sourceThreadId: fork.threadId,
               sourceItemId: marker.id,

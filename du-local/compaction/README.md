@@ -45,8 +45,15 @@ button.
     has no entry in the reasons map.
 
 **Known gaps in the built feature:**
-- No busy state in the sidebar (web or mobile) while summarizing. It needs a thread field, like
-  `titleRegeneration`.
+- No busy state in the sidebar (web or mobile) while summarizing. **Queued, after the Cursor
+  integration lands:**
+  - **Server:** a slim thread field, like `titleRegeneration`: `{ status: "running" | "failed",
+    startedAt }`. Set while the fork's compaction runs or after it fails; cleared on completion.
+  - **Sidebar:** the existing status pills show "Summarizing" (working icon, elapsed time, like
+    "Setting up") or "Summary failed" (error, like a failed run).
+  - **Completion:** the fork gets the normal unread dot.
+  - **Source thread:** shows nothing.
+  - **Mobile:** should follow through the shared status logic; verify.
 - Sends are refused while summarizing, not queued.
 - A deleted fork's prepared session file isn't deleted.
 - On mobile there's no action, and a failed compaction shows without its reason.
@@ -58,9 +65,8 @@ button.
 Not verified against a real Claude: the summary call, the cache hit, `getContextUsage`, and the
 history-worker path for custom config folders.
 
-**Housekeeping:** the implementing agent's worktree, `.claude/worktrees/agent-aa25a7174f562a2b0`
-(branch `worktree-agent-aa25a7174f562a2b0`), has nothing that isn't on `du-local`. Remove it once
-the feature is tested.
+**Housekeeping:** the implementing agents' worktrees have been removed. Everything is on
+`du-local`.
 
 ## Manual test (dev server, real Claude thread)
 

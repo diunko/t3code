@@ -19,8 +19,8 @@ Update this as questions are answered. Move each result into 02 and its evidence
 
 ### Format and SDK
 
-1. **The default store kind:** which `LocalAgentStore` the SDK uses when T3 passes none (the
-   `sdk-agent-store/<hash>` folder). SQLite or JSONL? Check after one real T3 Cursor turn.
+1. ~~The default store kind~~ **Answered:** SQLite (`index.db` + per-agent `store.db`) (03, "T3's
+   Cursor store").
 2. ~~The same-process resume failure~~ **Answered:** `Agent.create` leaves a queued run, and the
    agent stays busy until something is sent (03, probe 4).
 3. **`summary` and `summaryArchives`.** What do these nodes hold? Does anything (resume, a later
@@ -30,9 +30,10 @@ Update this as questions are answered. Move each result into 02 and its evidence
    gave 3,153 characters. Compacted agents from both recalled all planted facts. `summarize()`
    takes no options in 1.2.0. Refusing executors don't block reliably, and no guard is used
    (decision: tool use during the summary call is acceptable).
-4a. **Prompt cache for the summary call.** Probe 4's head agent (about 12k tokens) read only 2,880
-    tokens from cache, about the system prompt. Does a new agent ever reuse the source's cached
-    prefix? Measure on a larger head (about 50k tokens), comparing the prompt strategy with native.
+4a. ~~Prompt cache for the summary call~~ **Answered (probe 5):** no. Cursor's cache doesn't carry
+    across agents, even for an identical prefix. Each compaction costs one uncached read of the head
+    (the summary call) and one of the summary plus kept part (the first turn); later turns cache
+    normally.
 5. **`blobEncryptionKey`** in `sdkMetadata`: what is it for (cloud sync?), and what should a new
    agent's be?
 6. **Concurrency:** what does the SDK do if two processes (T3 and the library, or two T3 servers)
@@ -41,12 +42,13 @@ Update this as questions are answered. Move each result into 02 and its evidence
 
 ### T3 integration
 
-7. **Mapping T3 to Cursor prompts:** what T3 records for a Cursor turn (`requestId`?), and whether
-   `<user_query>` equals T3's message text or carries the context T3 adds.
+7. ~~Mapping T3 to Cursor prompts~~ **Answered:** by run id → start checkpoint, confirmed by
+   `requestId` (01, "The cut point"). `<user_query>` carries T3's appended instructions, so no text
+   matching is used.
 8. **Resume through T3's adapter:** T3 opens agents with its own options (MCP servers, mode, sandbox,
    setting sources). Confirm a library-built agent resumes through `runner.open` with `agentId`.
-9. **Where T3 keeps the agent id** for a Cursor provider thread, and how the fork's first send
-   adopts the prepared one (like `attachPreparedFork` for Claude).
+9. **How the fork's first send adopts the prepared agent** (like `attachPreparedFork` for Claude).
+   The agent id lives in the provider thread's `nativeThreadRef.nativeId` (answered).
 
 ### Behavior
 

@@ -141,6 +141,47 @@ Outputs: in the scratchpad run folder (`summaries.json`, `log.json`).
   paged. Probe 4's first attempt looped for about 90 minutes rewriting the JSONL store, with no model
   calls. Now fixed, with a repeated-page guard and per-step time limits.
 
+## 2026-11-30 · T3's Cursor store (a real T3 Cursor thread)
+
+The thread is `b7234f6b…` (instance `cursor`, model `default`), with 4 runs: 1 failed, 3 finished.
+Scripts: `experiments/sdk-t3-store.mjs` and `sdk-cut-by-run.mjs`, run on a **copy** of the store.
+- **T3 records:** the provider thread's `nativeThreadRef.nativeId` = SDK agent id
+  (`agent-99b505ff…`); each provider turn's `nativeTurnRef.nativeId` = SDK run id; assistant
+  messages are `assistant:<runId>:1`.
+- **Store:** `~/.cursor/projects/Users-dimaunk-t3-projects-ableton/sdk-agent-store/<hash>/`, which is
+  SQLite: `index.db` (`agents` 1, `runs` 4, `run_events` 69) and `agents/agent-<hash>/store.db`.
+- **Runs:** each run's `startCheckpointRef` is the previous run's `latestCheckpointRef`. The failed
+  run and the first successful run have no start checkpoint.
+- **Cut by run:** decoding a run's start root (`latest.constructor.fromBinary(bytes)`) gives 4 and 6
+  messages for turns 3 and 4, exactly the index of each turn's prompt in the latest state.
+  Positions 0–1 (system, context) differ; positions 2 onward are identical by id.
+- **Request ids:** `runs.request_id` equals the prompt message's `providerOptions.cursor.requestId`
+  for every finished run.
+- **T3 prompts:** each `<user_query>` ends with T3's appended instructions
+  (`…</pull_request_linking>`).
+
+## 2026-11-30 · SDK probe 5: prompt cache on a large head
+
+`experiments/sdk-probe-5-cache.mjs`. A source agent of about 51k tokens: 5 turns, 4 of them reading
+large repo files, with facts in turns 1, 4 and 5. The cut was before turn 4 (message 32 of 40).
+Usage below is `inputTokens` (which includes the cached tokens) and `cacheReadTokens`:
+
+| Call | Input | Cache read |
+|---|---|---|
+| a) Source agent continuing | 51,652 | 51,584 |
+| b) `prompt:claude-default` on a head agent | 48,540 | 3,904 |
+| b2) Same, on a second identical head agent | 48,540 | 2,624 |
+| c) `cursor-native` on a head agent | not reported (summarize runs return no usage) | |
+| d) Compacted agent, first turn | 14,040 | 2,880 |
+
+- **The cache doesn't carry across agents.** An identical prefix in a new agent, even an exact
+  repeat, reads only about 3k tokens from cache. Within one agent, turns are about 99.9% cached.
+  Likely cause: the regenerated system prompt and context hold agent-specific data.
+- **Cost model:** the summary call reads the head uncached, once; the compacted agent's first turn
+  reads the summary and kept part uncached, once; later turns cache normally.
+- Recall on the compacted agent: ZORBA, RUFUS and KIWI, all correct. The prompt strategy's summary
+  was 8,097 characters.
+
 ## Related evidence from the Claude work
 
 `du-local/compaction/runs/2026-11-29-units-fork2-claude-default/summarized-session.jsonl`: 11

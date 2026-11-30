@@ -9,7 +9,7 @@ re-checks it.
 
 | Writer | Location | Store kind |
 |---|---|---|
-| SDK, default (what T3 uses) | `~/.cursor/projects/<workspace slug>/sdk-agent-store/<hash>/` (`getDefaultSdkStateRoot(workspace)`) | Default local store. Whether it's SQLite or JSONL is unconfirmed (05). |
+| SDK, default (what T3 uses) | `~/.cursor/projects/<workspace slug>/sdk-agent-store/<hash>/` (`getDefaultSdkStateRoot(workspace)`) | **SQLite**: `index.db` (tables `agents`, `runs`, `run_events`; WAL mode) plus `agents/agent-<hash>/store.db` per agent (blobs, as in the CLI). Open with `SqliteLocalAgentStore.open({ workspaceRef, stateRoot })` from `@cursor/sdk/sqlite`. |
 | SDK, explicit store | Anything passed as `local.store`: `new JsonlLocalAgentStore(dir)`, or `SqliteLocalAgentStore.open({ workspaceRef, stateRoot })` from `@cursor/sdk/sqlite` | JSONL or SQLite |
 | `cursor-agent` CLI | `~/.cursor/chats/<md5 of the workspace path>/<chat id>/store.db` and `meta.json` | SQLite |
 | Readable CLI transcript | `~/.cursor/projects/<slug>/agent-transcripts/<id>/<id>.jsonl` | JSONL, no tool results |
@@ -75,8 +75,12 @@ named fields, typed `unknown` in the public API. The class has `clone()` and `to
 ```
 
 - **System prompt:** carries a fingerprint of the model, mode, tools and rules.
-- **Context (`<user_info>`):** replaced with a fresh one on resume (the id changed between turns in
-  03).
+- **System prompt and context (`<user_info>`): regenerated every turn.** In a turn's start
+  checkpoint, positions 0–1 differ from the latest state; every conversation message after them is
+  identical by id (03).
+- **T3 Cursor prompts:** T3 appends its own instructions inside `<user_query>` (for example
+  `…</pull_request_linking>`). Each run's `requestId` equals its prompt message's
+  `providerOptions.cursor.requestId`.
 - **User prompts:** an optional mode reminder plus `<timestamp>` and `<user_query>`, and a request id.
 - **Assistant messages:** `reasoning` (empty text plus a signature), `text` and `tool-call` parts.
 - **Tool results:** stored in full.

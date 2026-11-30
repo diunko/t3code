@@ -98,6 +98,10 @@ The prompt asks for text only. If the model does run a tool anyway, that's accep
 is under git, and the agent runs sandboxed. A reply without a `<summary>` block is retried once,
 then the compaction fails.
 
+**Cost:** Cursor's prompt cache doesn't carry across agents (03, probe 5), so the summary call reads
+the head uncached and the compacted agent's first turn reads its context uncached, once each. Later
+turns cache normally. Tool settings don't change this.
+
 (Rejected: refusing executors through `resourceProviderOptions`. In probe 4 the write override was
 called but the file was still created, and the shell override was never called, so they don't
 reliably block. `disallowedTools` would work, but isn't needed.)
@@ -125,16 +129,26 @@ export const DEFAULT_SUMMARY_STRATEGY_ID = "prompt:claude-default";
 the session resumed at the cut. It moves into the prompt library as `prompt:claude-default`, and the
 adapter receives the resolved strategy instead.
 
-### The cut point
+### The cut point: by ID, with two independent checks
 
-Fail-closed, as in the Claude design. A user prompt is a user message whose text holds
-`<timestamp>…</timestamp>\n<user_query>\n…\n</user_query>`, and Cursor's prompt messages carry
-`providerOptions.cursor.requestId`. The cut must:
-- match exactly one prompt;
-- sit on a clean turn boundary (every tool call before it answered before it);
-- come after any earlier summary (`messageCountAtLastCompaction`).
+Verified on a real T3 Cursor thread (03, "T3's Cursor store"):
 
-How a T3 message maps to a Cursor prompt (text, request id or turn) is open (05).
+```
+T3 message X → its provider turn (nativeTurnRef = Cursor run id)
+  → run.startCheckpointRef: the conversation just before X;
+    its message count is the cut index in the latest state
+  → check 1: run.requestId == latest[cut].providerOptions.cursor.requestId
+  → check 2: latest[2..cut) equals start[2..cut) by blob id
+    (positions 0–1, system and context, are regenerated every turn and excluded)
+```
+
+Refuse when:
+- the run has no start checkpoint (a failed or the very first turn);
+- either check fails;
+- the cut falls before `messageCountAtLastCompaction` (inside an earlier summary).
+
+No text matching: T3 appends its own instructions to every Cursor `<user_query>`, so the text never
+equals T3's message.
 
 ## What's reused from the Claude work
 

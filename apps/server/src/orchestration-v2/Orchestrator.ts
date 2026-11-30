@@ -4803,12 +4803,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               headMessageId: command.headMessageId,
               summary: command.summary,
               ...(command.tokensAfter === undefined ? {} : { tokensAfter: command.tokensAfter }),
+              ...(command.strategyId === undefined ? {} : { strategyId: command.strategyId }),
             },
           }
         : command.type === "thread.fork-compaction.fail"
           ? {
               ...transfer,
-              compaction: { ...compaction, status: "failed", message: command.message },
+              compaction: {
+                ...compaction,
+                status: "failed",
+                message: command.message,
+                ...(command.strategyId === undefined ? {} : { strategyId: command.strategyId }),
+              },
             }
           : command.choice === "full_history"
             ? plain

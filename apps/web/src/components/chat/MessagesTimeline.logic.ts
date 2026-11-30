@@ -587,6 +587,7 @@ type MessagesTimelineRowContent =
       tokenCounts: ReturnType<typeof contextCompactionTokenCounts>;
       summary?: string;
       failure?: string;
+      strategyId?: string;
     }
   | {
       kind: "context-compaction";
@@ -1923,6 +1924,7 @@ export function deriveMessagesTimelineRows(input: {
           tokenCounts: contextCompactionTokenCounts(compaction),
           ...(compaction.summary ? { summary: compaction.summary } : {}),
           ...(compaction.failureMessage ? { failure: compaction.failureMessage } : {}),
+          ...(compaction.summaryStrategyId ? { strategyId: compaction.summaryStrategyId } : {}),
         });
         continue;
       }
@@ -2626,6 +2628,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.status === bf.status &&
         a.summary === bf.summary &&
         a.failure === bf.failure &&
+        a.strategyId === bf.strategyId &&
         a.tokenCounts?.before === bf.tokenCounts?.before &&
         a.tokenCounts?.after === bf.tokenCounts?.after
       );

@@ -34,6 +34,10 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import type {
+  SummaryStrategy,
+  SummaryStrategyKind,
+} from "@t3tools/shared/compaction/summaryStrategies";
 import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
 import type * as Effect from "effect/Effect";
@@ -580,6 +584,8 @@ export interface ProviderAdapterV2CompactForkInput {
   /** The fork point's turn; the kept part ends with it. */
   readonly headTurn: OrchestrationV2ProviderTurn;
   readonly cutMessageText: string;
+  /** Resolved against `compactForkSummaryKinds`; how the summary is written. */
+  readonly summaryStrategy: SummaryStrategy;
   readonly appThread: OrchestrationV2AppThread;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
@@ -733,6 +739,8 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly compactFork?: (
     input: ProviderAdapterV2CompactForkInput,
   ) => Effect.Effect<ProviderAdapterV2CompactForkResult, ProviderAdapterV2Error>;
+  /** The summary strategy kinds `compactFork` can run. */
+  readonly compactForkSummaryKinds?: ReadonlyArray<SummaryStrategyKind>;
   /** Adopts a session `compactFork` built as the fork's provider thread, in place of `forkThread`. */
   readonly attachPreparedFork?: (
     input: ProviderAdapterV2ForkThreadInput & {

@@ -1387,6 +1387,7 @@ it.effect(
           threadId: childId,
           requestId: CommandId.make(requestId),
           message: "No summary",
+          strategyId: "prompt:claude-default",
         });
       const state = Effect.gen(function* () {
         const child = yield* orchestrator.getThreadProjection(childId);
@@ -1417,7 +1418,10 @@ it.effect(
       assert.include(String(earlyRetry.cause), "failed");
 
       yield* fail("compact-fork", "first-failure");
-      assert.equal((yield* state).compaction?.status, "failed");
+      assert.deepInclude((yield* state).compaction, {
+        status: "failed",
+        strategyId: "prompt:claude-default",
+      });
       const whileFailed = yield* send("send-while-failed").pipe(Effect.flip);
       assert.include(String(whileFailed.cause), "Retry");
       const queued = yield* queuedEffectIds(resolve("retry", "retry"));
@@ -1440,6 +1444,7 @@ it.effect(
         headMessageId: "compacted-head",
         summary: "Earlier work",
         tokensAfter: 1_000,
+        strategyId: "prompt:claude-default",
       });
       const completed = yield* state;
       assert.deepEqual(completed.compaction, {
@@ -1450,6 +1455,7 @@ it.effect(
         headMessageId: "compacted-head",
         summary: "Earlier work",
         tokensAfter: 1_000,
+        strategyId: "prompt:claude-default",
       });
       assert.include(completed.rows, "marker:completed");
       const lateDiscard = yield* resolve("late-full-history", "full_history").pipe(Effect.flip);

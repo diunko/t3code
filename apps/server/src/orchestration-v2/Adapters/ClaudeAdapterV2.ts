@@ -11888,6 +11888,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           compactInput: ProviderAdapter.ProviderAdapterV2CompactForkInput,
           sourceSessionId: string,
           cutUuid: string,
+          prompt: string,
         ) {
           const options = yield* compactionQueryOptions(compactInput, sourceSessionId, cutUuid);
           const query = yield* queryRunner.open({
@@ -11896,9 +11897,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             options,
           });
           const reply = yield* Effect.gen(function* () {
-            yield* query.offer(
-              makeClaudeUserMessage({ text: ClaudeForkCompaction.CLAUDE_FORK_COMPACTION_PROMPT }),
-            );
+            yield* query.offer(makeClaudeUserMessage({ text: prompt }));
             let text = "";
             yield* query.messages.pipe(
               Stream.takeUntil((message) => message.type === "result"),
@@ -12521,8 +12520,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ),
               ),
           ),
+          compactForkSummaryKinds: ["prompt"],
           compactFork: Effect.fn("ClaudeAdapterV2.compactFork")(
             function* (compactInput) {
+              const strategy = compactInput.summaryStrategy;
+              if (strategy.kind !== "prompt") {
+                return yield* compactForkError(
+                  `Claude can't run the ${strategy.id} summary strategy.`,
+                );
+              }
               const sessionMessages = queryRunner.sessionMessages;
               if (sessionMessages === undefined) {
                 return yield* compactForkError("This Claude runtime can't read session history.");
@@ -12623,6 +12629,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   compactInput,
                   source.sessionId,
                   cutUuid,
+                  strategy.prompt,
                 ).pipe(Effect.retry({ times: 1 }));
                 const built = build(summary);
                 const temporaryPath = `${targetPath}.${yield* random.uuidV4()}.tmp`;

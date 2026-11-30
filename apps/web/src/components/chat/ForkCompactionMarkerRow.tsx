@@ -89,12 +89,17 @@ export function ForkCompactionMarkerRow({ row }: { row: ForkCompactionRow }) {
         <span className={cn("h-px flex-1", failed ? "bg-destructive/30" : "bg-border/70")} />
       </div>
       {summaryOpen && row.summary !== undefined && !failed ? (
-        <div
-          className="max-h-96 overflow-auto whitespace-pre-wrap rounded-lg border border-border/70 p-3 text-muted-foreground text-xs"
-          data-thread-find-text="true"
-        >
-          {row.summary}
-        </div>
+        <>
+          <div
+            className="max-h-96 overflow-auto whitespace-pre-wrap rounded-lg border border-border/70 p-3 text-muted-foreground text-xs"
+            data-thread-find-text="true"
+          >
+            {row.summary}
+          </div>
+          {row.strategyId === undefined ? null : (
+            <div className="text-muted-foreground/70 text-xs">Strategy: {row.strategyId}</div>
+          )}
+        </>
       ) : null}
     </div>
   );

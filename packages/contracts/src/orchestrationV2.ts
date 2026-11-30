@@ -244,6 +244,8 @@ export const OrchestrationV2ForkCompaction = Schema.Struct({
   tokensBefore: Schema.optional(NonNegativeInt),
   tokensAfter: Schema.optional(NonNegativeInt),
   message: Schema.optional(TrimmedNonEmptyString),
+  /** The summary strategy the attempt ran, such as `prompt:claude-default`. */
+  strategyId: Schema.optional(TrimmedNonEmptyString),
 });
 export type OrchestrationV2ForkCompaction = typeof OrchestrationV2ForkCompaction.Type;
 
@@ -1774,6 +1776,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     /** Set on a fork's "Summarized up to here" marker, which sits just before this message. */
     cutMessageId: Schema.optional(MessageId),
     failureMessage: Schema.optional(Schema.String),
+    summaryStrategyId: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -1919,6 +1922,7 @@ export function forkCompactionMarkerTurnItem(
     ...(compaction.tokensBefore === undefined ? {} : { beforeTokenCount: compaction.tokensBefore }),
     ...(compaction.tokensAfter === undefined ? {} : { afterTokenCount: compaction.tokensAfter }),
     ...(compaction.message === undefined ? {} : { failureMessage: compaction.message }),
+    ...(compaction.strategyId === undefined ? {} : { summaryStrategyId: compaction.strategyId }),
   };
 }
 
@@ -2642,6 +2646,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     afterTokenCount: Schema.optional(NonNegativeInt),
     cutMessageId: Schema.optional(MessageId),
     failureMessage: Schema.optional(Schema.String),
+    summaryStrategyId: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -3574,6 +3579,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     headMessageId: TrimmedNonEmptyString,
     summary: Schema.String,
     tokensAfter: Schema.optional(NonNegativeInt),
+    strategyId: Schema.optional(TrimmedNonEmptyString),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.fork-compaction.fail"),
@@ -3581,6 +3587,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     requestId: CommandId,
     message: TrimmedNonEmptyString,
+    strategyId: Schema.optional(TrimmedNonEmptyString),
   }),
   Schema.Struct({
     type: Schema.Literal("checkpoint.rollback.fail"),

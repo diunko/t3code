@@ -1,5 +1,9 @@
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import {
+  resolveSummaryStrategy,
+  type SummaryStrategy,
+} from "@t3tools/shared/compaction/summaryStrategies";
+import {
   CommandId,
   latestProviderTurnForAttempt,
   type MessageId,
@@ -208,6 +212,7 @@ const make = Effect.gen(function* () {
     // Retried, discarded, or the fork was deleted.
     if (transfer === undefined || compaction === undefined) return;
 
+    let strategyId: SummaryStrategy["id"] | undefined;
     const outcome = yield* Effect.gen(function* () {
       if (sourceRunId === undefined) return yield* refuse("The fork has no source turn.");
       const prepared = yield* prepare({
@@ -236,7 +241,25 @@ const make = Effect.gen(function* () {
       if (session.compactFork === undefined) {
         return yield* refuse("This provider can't compact a fork.");
       }
-      return yield* session.compactFork({ ...prepared.adapterInput, runtimePolicy: policy });
+      // No choice is exposed yet; the code-level default always applies.
+      const requestedStrategyId: string | undefined = undefined;
+      const { strategy, fellBack } = resolveSummaryStrategy(
+        requestedStrategyId,
+        session.compactForkSummaryKinds ?? [],
+      );
+      if (fellBack) {
+        yield* Effect.logWarning("Fork compaction fell back to the default summary strategy", {
+          threadId: input.threadId,
+          requested: requestedStrategyId,
+          strategyId: strategy.id,
+        });
+      }
+      strategyId = strategy.id;
+      return yield* session.compactFork({
+        ...prepared.adapterInput,
+        summaryStrategy: strategy,
+        runtimePolicy: policy,
+      });
     }).pipe(Effect.exit);
 
     if (outcome._tag === "Failure") {
@@ -252,6 +275,7 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         requestId: input.requestId,
         message: forkCompactionFailureMessage(outcome.cause),
+        ...(strategyId === undefined ? {} : { strategyId }),
       });
       return;
     }
@@ -263,6 +287,7 @@ const make = Effect.gen(function* () {
       nativeSessionId: outcome.value.nativeThreadId,
       headMessageId: outcome.value.headMessageId,
       summary: outcome.value.summary,
+      ...(strategyId === undefined ? {} : { strategyId }),
       ...(outcome.value.tokensAfter === undefined
         ? {}
         : { tokensAfter: outcome.value.tokensAfter }),

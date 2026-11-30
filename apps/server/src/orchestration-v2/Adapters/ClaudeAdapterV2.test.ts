@@ -2681,6 +2681,7 @@ describe("ClaudeAdapterV2 native fork", () => {
             Effect.orDie,
           );
         const opened: Array<ClaudeAdapterV2.ClaudeAgentSdkQueryOptions> = [];
+        const offered: Array<SDKUserMessage> = [];
         const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
           instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
           settings: DEFAULT_CLAUDE_SETTINGS,
@@ -2702,7 +2703,7 @@ describe("ClaudeAdapterV2 native fork", () => {
                 const result = { type: "result" } as unknown as SDKMessage;
                 return {
                   messages: Stream.make(reply, result),
-                  offer: () => Effect.void,
+                  offer: (message: SDKUserMessage) => Effect.sync(() => offered.push(message)),
                   setModel: () => Effect.void,
                   applyFlagSettings: () => Effect.void,
                   setPermissionMode: () => Effect.void,
@@ -2766,6 +2767,7 @@ describe("ClaudeAdapterV2 native fork", () => {
           cutTurn: turn("turn-1", "a1", 1),
           headTurn: turn("turn-2", "a2", 2),
           cutMessageText: "Build it",
+          summaryStrategy: { id: "prompt:test", kind: "prompt", prompt: "Summarize for the test" },
           appThread: {
             createdBy: "user",
             creationSource: "web",
@@ -2810,6 +2812,10 @@ describe("ClaudeAdapterV2 native fork", () => {
           permissionMode: "default",
         });
         assert.lengthOf(summaryCalls()[0]?.hooks?.PreToolUse ?? [], 1);
+        assert.deepEqual(
+          offered.map((message) => message.message.content),
+          ["Summarize for the test"],
+        );
         const built = (yield* sessionMessages({ sessionId: first.nativeThreadId })).map(
           (message) => message.uuid,
         );

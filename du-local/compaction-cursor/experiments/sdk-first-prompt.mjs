@@ -1,0 +1,24 @@
+// Print the structure of an agent's first user prompt (on a COPY of T3's store).
+import { sdk } from "./sdk-common.mjs";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+const [stateRoot, workspaceRef, agentId] = process.argv.slice(2);
+const req = createRequire("/Users/dimaunk/dvl/pingdotgg/t3code/packages/provider-cursor/");
+const sqlite = await import(pathToFileURL(req.resolve("@cursor/sdk").replace(/dist\/cjs\/index\.js$/, "dist/esm/sqlite.js")).href);
+const store = await sqlite.SqliteLocalAgentStore.open({ workspaceRef, stateRoot });
+const cs = (await sdk.createAgentPlatform({ localStore: store, workspaceRef })).checkpointStore;
+const st = await cs.loadLatest(agentId);
+const blobs = await cs.getBlobStore(agentId);
+const j = JSON.parse(Buffer.from(await blobs.getBlob(undefined, st.rootPromptMessagesJson[2])).toString());
+const parts = Array.isArray(j.content) ? j.content : [{ type: "text", text: j.content }];
+parts.forEach((p, i) => console.log(`part ${i}: ${p.type}, ${(p.text ?? "").length} chars`));
+const all = parts.map((p) => p.text ?? "").join("\n");
+const q = all.indexOf("<user_query>");
+const body = all.slice(q);
+console.log("user_query total chars:", body.length);
+const marks = ["Provider context handoff", "Selected", "User message:", "<pull_request_linking>", "</user_query>"];
+for (const m of marks) console.log(`  "${m}" at`, body.indexOf(m));
+console.log("--- start of <user_query>:\n" + body.slice(0, 600));
+const um = body.indexOf("User message:");
+console.log("--- around 'User message:':\n" + body.slice(um - 200, um + 300));
+await store.dispose?.();

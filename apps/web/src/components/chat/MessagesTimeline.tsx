@@ -75,7 +75,12 @@ import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection
 import { type AssistantCitationRequest } from "./AssistantCitationSource";
 import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
-import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
+import { RegistryContext } from "@effect/atom-react";
+import {
+  loadHistoryThroughMessage,
+  resolveCitationPhase,
+  type CitedHistory,
+} from "./citationProcedure";
 import {
   resolveTimelineIsAtEnd,
   resolveTimelineMinimapHasPersistentGutter,
@@ -208,6 +213,18 @@ const TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH = {
 } as const satisfies MaintainScrollAtEndOptions;
 
 const CITED_HISTORY_LOADING: CitedHistory = { _tag: "loading" };
+const REVEAL_FAILURES = {
+  couldNotLoad: {
+    _tag: "failed",
+    title: "Could not load the summarized message",
+    description: "Load earlier turns, then choose Show again.",
+  },
+  unavailable: {
+    _tag: "failed",
+    title: "The summarized message is unavailable",
+    description: "It may have been removed from this conversation.",
+  },
+} as const;
 
 export interface MessagesTimelineHistoryControls {
   readonly hasMoreHistory: boolean;
@@ -801,6 +818,44 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onCitationListLoad();
     setFindListReady(true);
   };
+  const atomRegistry = useContext(RegistryContext);
+  // One object per request: a repeated Show scrolls again, and rows that move later don't.
+  const [reveal, setReveal] = useState<{ readonly messageId: MessageId } | null>(null);
+  const revealedRef = useRef<typeof reveal>(null);
+  const onRevealMessage =
+    citationThreadRef === null
+      ? undefined
+      : (messageId: MessageId) => {
+          setReveal(null);
+          void loadHistoryThroughMessage({
+            registry: atomRegistry,
+            target: { ...citationThreadRef, messageId },
+            signal: new AbortController().signal,
+            failures: REVEAL_FAILURES,
+          }).then((found) => {
+            if (found) setReveal({ messageId });
+          });
+        };
+  const revealRowIndex =
+    reveal === null
+      ? -1
+      : rows.findIndex((row) => row.kind === "message" && row.message.id === reveal.messageId);
+  const revealRow = useEffectEvent((rowIndex: number) => {
+    if (revealedRef.current === reveal) return;
+    revealedRef.current = reveal;
+    navigateTimeline();
+    // A marker sits just above the message it kept; show both.
+    const index = rows[rowIndex - 1]?.kind === "fork-compaction" ? rowIndex - 1 : rowIndex;
+    void listRef.current?.scrollToIndex({
+      index,
+      animated: !prefersReducedMotion,
+      viewOffset: 24,
+    });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls LegendList once the paged-in message has a row
+  useEffect(() => {
+    if (revealRowIndex >= 0) revealRow(revealRowIndex);
+  }, [revealRowIndex]);
   const [minimapHasPersistentGutter, setMinimapHasPersistentGutter] = useState(false);
   // Every full-screen viewer reports false when it unmounts, so a row that leaves the list
   // while full screen releases its pin too.
@@ -1064,6 +1119,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     workflowOpening,
     onForkFromRun,
     forkCompaction,
+    onRevealMessage,
     onToggleTurnFold,
     onToggleAttemptFold,
     onToggleWorkGroup,

@@ -7,7 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { deriveForkCompactionReasons } from "./forkCompaction.logic";
+import { deriveForkCompactionReasons, forkDividerCompactionStatus } from "./forkCompaction.logic";
 
 const prompt = (n: number, inputIntent = "turn_start") => ({
   item: {
@@ -143,5 +143,31 @@ describe("deriveForkCompactionReasons", () => {
       driver: "claudeAgent",
     });
     expect(reasons.has(MessageId.make("message-2"))).toBe(false);
+  });
+});
+
+describe("forkDividerCompactionStatus", () => {
+  it.each([
+    [{ status: "running" as const }, { kind: "running" }],
+    [{ status: "failed" as const }, { kind: "failed" }],
+    [
+      {
+        status: "completed" as const,
+        cutMessageNumber: 4,
+        tokensBefore: 120_000,
+        tokensAfter: 25_900,
+      },
+      { kind: "completed", label: "Summarized up to message 4", tokens: "120K → 25.9K tokens" },
+    ],
+    [
+      { status: "completed" as const, cutMessageNumber: 2, tokensAfter: 25_900 },
+      { kind: "completed", label: "Summarized up to message 2", tokens: "25.9K tokens" },
+    ],
+    [
+      { status: "completed" as const },
+      { kind: "completed", label: "Summarized earlier messages", tokens: null },
+    ],
+  ])("describes %o", (compaction, expected) => {
+    expect(forkDividerCompactionStatus(compaction)).toEqual(expected);
   });
 });

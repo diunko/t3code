@@ -44,16 +44,25 @@ button.
   - `ForkAndCompactButton` in `TimelineUserMessageRow.tsx`, which returns `null` when the message
     has no entry in the reasons map.
 
+**Built since: status where the user looks.** The marker sits just above the cut message, often
+many unloaded turns up, so:
+- **Fork divider:** the "Forked from conversation" row at the bottom of the fork adds the status:
+  `Summarizing… 0:42`, `Summarized up to message N · 120K → 25.9K tokens · Show` (only the "after"
+  size for Cursor), or `Summary failed · Retry`. **Show** pages history through the cut message
+  with the citation paging loop (`loadHistoryThroughMessage` in `citationProcedure.ts`), then
+  scrolls to the marker. N is the cut message's position among the user messages the fork
+  carries, counted by `ForkCompactionService` across the fork's lineage (rolled-back runs and
+  `/compact` prompts excluded) and stored as `compaction.cutMessageNumber`. Forks summarized
+  before this say "Summarized earlier messages".
+- **Sidebar (web and mobile):** a thread field `forkCompaction: { status: "running" | "failed",
+  startedAt }`, set by the orchestrator when the fork is created or retried and when it fails,
+  cleared on completion and on "Continue with full history". The status pills show
+  "Summarizing" (working icon and elapsed time) or "Summary failed". Mobile has its own status
+  logic (`threadListV2.ts`), updated the same way.
+- **Not done:** no unread dot on completion. Unread derives from the latest run's completion,
+  and a compacting fork has no run yet. The source thread shows nothing.
+
 **Known gaps in the built feature:**
-- No busy state in the sidebar (web or mobile) while summarizing. **Queued, after the Cursor
-  integration lands:**
-  - **Server:** a slim thread field, like `titleRegeneration`: `{ status: "running" | "failed",
-    startedAt }`. Set while the fork's compaction runs or after it fails; cleared on completion.
-  - **Sidebar:** the existing status pills show "Summarizing" (working icon, elapsed time, like
-    "Setting up") or "Summary failed" (error, like a failed run).
-  - **Completion:** the fork gets the normal unread dot.
-  - **Source thread:** shows nothing.
-  - **Mobile:** should follow through the shared status logic; verify.
 - Sends are refused while summarizing, not queued.
 - A deleted fork's prepared session file isn't deleted.
 - On mobile there's no action, and a failed compaction shows without its reason.

@@ -187,6 +187,18 @@ describe("resolveThreadListV2Status", () => {
     expect(resolveThreadListV2Status({ ...guest, hasPendingApprovals: true })).toBe("approval");
   });
 
+  it("presents a compacting fork as Summarizing, and a failed one as Summary failed", () => {
+    const present = (status: "running" | "failed") =>
+      presentThreadShell(
+        environmentId,
+        makeRawThreadShell({ forkCompaction: { status, startedAt: DateTime.makeUnsafe(NOW) } }),
+      );
+
+    expect(resolveThreadListV2Status(present("running"))).toBe("summarizing");
+    expect(present("running").forkCompaction?.startedAt).toBe(NOW);
+    expect(resolveThreadListV2Status(present("failed"))).toBe("summary_failed");
+  });
+
   it.each([
     { roster: "dev server", task: { kind: "command" }, status: "ready" },
     { roster: "dev server watchdog", task: { kind: "monitor" }, status: "ready" },

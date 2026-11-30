@@ -1398,6 +1398,8 @@ it.effect(
         const child = yield* orchestrator.getThreadProjection(childId);
         return {
           compaction: child.contextTransfers[0]?.compaction,
+          // Thread lists read this; the shell carries no transfers.
+          listed: child.thread.forkCompaction?.status ?? null,
           rows: child.visibleTurnItems.map((row) =>
             row.item.type === "compaction" ? `marker:${row.item.status}` : row.item.id,
           ),
@@ -1410,6 +1412,7 @@ it.effect(
         requestId: CommandId.make("compact-fork"),
         cutMessageId,
       });
+      assert.equal(running.listed, "running");
       // Just before the chosen message, among the inherited rows.
       assert.deepEqual(running.rows, [
         TurnItemId.make("compact-fork-first:item"),
@@ -1423,6 +1426,7 @@ it.effect(
       assert.include(String(earlyRetry.cause), "failed");
 
       yield* fail("compact-fork", "first-failure");
+      assert.deepInclude(yield* state, { listed: "failed" });
       assert.deepInclude((yield* state).compaction, {
         status: "failed",
         strategyId: "prompt:claude-default",
@@ -1436,6 +1440,7 @@ it.effect(
         cutMessageId,
       });
       assert.include(queued, "effect:retry:fork.compact");
+      assert.equal((yield* state).listed, "running");
       // The first attempt's late result no longer applies.
       const stale = yield* fail("compact-fork", "late-failure").pipe(Effect.flip);
       assert.include(String(stale.cause), "no longer");
@@ -1450,8 +1455,10 @@ it.effect(
         summary: "Earlier work",
         tokensAfter: 1_000,
         strategyId: "prompt:claude-default",
+        cutMessageNumber: 2,
       });
       const completed = yield* state;
+      assert.isNull(completed.listed);
       assert.deepEqual(completed.compaction, {
         status: "completed",
         requestId: CommandId.make("retry"),
@@ -1461,6 +1468,7 @@ it.effect(
         summary: "Earlier work",
         tokensAfter: 1_000,
         strategyId: "prompt:claude-default",
+        cutMessageNumber: 2,
       });
       assert.include(completed.rows, "marker:completed");
       const lateDiscard = yield* resolve("late-full-history", "full_history").pipe(Effect.flip);
@@ -1511,6 +1519,10 @@ it.effect("continuing with the full history makes a failed compacting fork a pla
       requestId: CommandId.make("compact-discard"),
       message: "There's nothing before this message to summarize.",
     });
+    assert.equal(
+      (yield* orchestrator.getThreadProjection(childId)).thread.forkCompaction?.status,
+      "failed",
+    );
     yield* orchestrator.dispatch({
       type: "thread.fork-compaction.resolve",
       commandId: CommandId.make("compact-discard:full"),
@@ -1519,6 +1531,7 @@ it.effect("continuing with the full history makes a failed compacting fork a pla
     });
     const child = yield* orchestrator.getThreadProjection(childId);
     assert.isUndefined(child.contextTransfers[0]?.compaction);
+    assert.isNull(child.thread.forkCompaction);
     assert.isFalse(child.visibleTurnItems.some((row) => row.item.type === "compaction"));
     assert.equal(child.contextTransfers[0]?.status, "pending");
   }).pipe(Effect.provide(forkCases[0]!.layer)),
@@ -1829,6 +1842,7 @@ it.effect("a Cursor fork compaction cuts at the message's own run and resumes th
         headMessageId: "sdk-run-2",
         summary: "Earlier work",
         tokensAfter: 1_000,
+        cutMessageNumber: 2,
       },
     );
 

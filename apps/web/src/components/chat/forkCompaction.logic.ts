@@ -1,10 +1,12 @@
 import {
   latestProviderTurnForAttempt,
   type MessageId,
+  type OrchestrationV2ForkCompaction,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+import { formatTokens } from "@t3tools/shared/usageFormat";
 
 type TimelineItem = Pick<OrchestrationV2TurnItem, "type" | "runId"> & {
   readonly messageId?: MessageId;
@@ -82,4 +84,36 @@ export function deriveForkCompactionReasons(input: {
     );
   });
   return reasons;
+}
+
+/** What the "Forked from conversation" divider says about the fork's summary. */
+export type ForkDividerCompactionStatus =
+  | { readonly kind: "running" }
+  | { readonly kind: "completed"; readonly label: string; readonly tokens: string | null }
+  | { readonly kind: "failed" };
+
+export function forkDividerCompactionStatus(
+  compaction: Pick<
+    OrchestrationV2ForkCompaction,
+    "status" | "cutMessageNumber" | "tokensBefore" | "tokensAfter"
+  >,
+): ForkDividerCompactionStatus {
+  if (compaction.status === "running") return { kind: "running" };
+  if (compaction.status === "failed") return { kind: "failed" };
+  const { tokensBefore, tokensAfter } = compaction;
+  return {
+    kind: "completed",
+    // Forks summarized before the server counted messages carry no number.
+    label:
+      compaction.cutMessageNumber === undefined
+        ? "Summarized earlier messages"
+        : `Summarized up to message ${compaction.cutMessageNumber}`,
+    // Cursor reports no size before the summary.
+    tokens:
+      tokensAfter === undefined
+        ? null
+        : tokensBefore === undefined
+          ? `${formatTokens(tokensAfter)} tokens`
+          : `${formatTokens(tokensBefore)} → ${formatTokens(tokensAfter)} tokens`,
+  };
 }

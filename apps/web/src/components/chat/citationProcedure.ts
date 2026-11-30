@@ -36,35 +36,43 @@ type HistoryPageResult = AtomCommandSuccess<
 
 const MAX_CITATION_PAGES = 20;
 
-const COULD_NOT_LOAD = {
+const COULD_NOT_LOAD_CITATION = {
   _tag: "failed",
   title: "Could not load the cited response",
   description:
     "Load earlier turns, then click the citation to try again. Your saved quote is unchanged.",
 } as const;
 
-const UNAVAILABLE = {
+const CITATION_UNAVAILABLE = {
   _tag: "failed",
   title: "The cited response is unavailable",
   description: "It may have been removed. The selected text is still saved in your citation.",
 } as const;
 
+type HistoryFailure = Extract<CitedHistoryOutcome, { readonly _tag: "failed" }>;
+
 /**
  * Pages history toward the cited message until it is loaded, the thread runs
- * out of history, or loading fails. `readThread` resolves once the thread
- * detail is settled (loaded and no history page in flight), or with null when
- * the signal aborts.
+ * out of history, or loading fails. `readThread` resolves once the thread is
+ * settled, or with null on abort. `anyMessage` accepts any role, with its own copy.
  */
 export async function loadCitedHistory(input: {
   readonly signal: AbortSignal;
   readonly readThread: () => Promise<CitedThreadSnapshot | null>;
   readonly loadThrough: () => Promise<HistoryPageResult>;
+  readonly anyMessage?: {
+    readonly couldNotLoad: HistoryFailure;
+    readonly unavailable: HistoryFailure;
+  };
 }): Promise<CitedHistoryOutcome> {
+  const COULD_NOT_LOAD = input.anyMessage?.couldNotLoad ?? COULD_NOT_LOAD_CITATION;
+  const UNAVAILABLE = input.anyMessage?.unavailable ?? CITATION_UNAVAILABLE;
   for (let attempts = 0; ; attempts += 1) {
     const thread = await input.readThread();
     if (thread === null || input.signal.aborted) return { _tag: "aborted" };
     if (thread.loadFailed) return COULD_NOT_LOAD;
     if (thread.message === "assistant") return { _tag: "found" };
+    if (thread.message === "other" && input.anyMessage) return { _tag: "found" };
     if (thread.message === "other") {
       return {
         _tag: "failed",
@@ -170,58 +178,86 @@ function waitForSettledThread(
   });
 }
 
+type HistoryTarget = Omit<CitedHistoryKey, "key">;
+
+/** Pages the thread's history through `messageId`, toasting a failure. */
+function loadHistoryThrough(input: {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly target: HistoryTarget;
+  readonly signal: AbortSignal;
+  readonly anyMessage?: Parameters<typeof loadCitedHistory>[0]["anyMessage"];
+}): Promise<CitedHistoryOutcome> {
+  const { environmentId, threadId, messageId } = input.target;
+  const ref = { environmentId, threadId };
+  const threadAtom = environmentThreadDetails.quietThreadAtom(ref);
+  const historyAtom = environmentThreadDetails.historyAtom(ref);
+  const statusAtom = environmentThreadDetails.statusAtom(ref);
+  const errorAtom = environmentThreadDetails.errorAtom(ref);
+  const settledThreadAtom = Atom.make((get) =>
+    citedThreadSnapshot({
+      thread: get(threadAtom),
+      history: get(historyAtom),
+      status: get(statusAtom),
+      error: get(errorAtom),
+      messageId,
+    }),
+  );
+  return loadCitedHistory({
+    signal: input.signal,
+    readThread: () => waitForSettledThread(input.registry, settledThreadAtom, input.signal),
+    loadThrough: async () => {
+      const result = await runAtomCommand(
+        input.registry,
+        threadEnvironment.loadEarlierHistory,
+        { environmentId, input: { threadId, throughEntryId: messageId } },
+        { label: "load cited thread history", reportFailure: false },
+      );
+      return result._tag === "Success"
+        ? result.value
+        : { _tag: "error", message: "Could not load history." };
+    },
+    ...(input.anyMessage === undefined ? {} : { anyMessage: input.anyMessage }),
+  }).then((outcome) => {
+    if (outcome._tag === "failed") {
+      toastManager.add({
+        type: "warning",
+        title: outcome.title,
+        description: outcome.description,
+      });
+    }
+    return outcome;
+  });
+}
+
+/** Loads history through a message of any role; resolves whether it is now loaded. */
+export async function loadHistoryThroughMessage(input: {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly target: HistoryTarget;
+  readonly signal: AbortSignal;
+  readonly failures: NonNullable<Parameters<typeof loadCitedHistory>[0]["anyMessage"]>;
+}): Promise<boolean> {
+  const outcome = await loadHistoryThrough({ ...input, anyMessage: input.failures });
+  return outcome._tag === "found";
+}
+
 /**
  * The citation procedure for one activation (the location key). Mounting it
  * starts paging; leaving the location unmounts it and the finalizer stops it.
  * Plain-object keys compare structurally, so one activation is one procedure.
  */
-const citedHistoryAtom = Atom.family(
-  ({ key, environmentId, threadId, messageId }: CitedHistoryKey) => {
-    const ref = { environmentId, threadId };
-    const threadAtom = environmentThreadDetails.quietThreadAtom(ref);
-    const historyAtom = environmentThreadDetails.historyAtom(ref);
-    const statusAtom = environmentThreadDetails.statusAtom(ref);
-    const errorAtom = environmentThreadDetails.errorAtom(ref);
-    const settledThreadAtom = Atom.make((get) =>
-      citedThreadSnapshot({
-        thread: get(threadAtom),
-        history: get(historyAtom),
-        status: get(statusAtom),
-        error: get(errorAtom),
-        messageId,
-      }),
-    );
-    return Atom.make((get): CitedHistory => {
-      const controller = new AbortController();
-      get.addFinalizer(() => controller.abort());
-      void loadCitedHistory({
-        signal: controller.signal,
-        readThread: () => waitForSettledThread(get.registry, settledThreadAtom, controller.signal),
-        loadThrough: async () => {
-          const result = await runAtomCommand(
-            get.registry,
-            threadEnvironment.loadEarlierHistory,
-            { environmentId, input: { threadId, throughEntryId: messageId } },
-            { label: "load cited thread history", reportFailure: false },
-          );
-          return result._tag === "Success"
-            ? result.value
-            : { _tag: "error", message: "Could not load history." };
-        },
-      }).then((outcome) => {
-        if (outcome._tag === "aborted") return;
-        if (outcome._tag === "failed") {
-          toastManager.add({
-            type: "warning",
-            title: outcome.title,
-            description: outcome.description,
-          });
-        }
-        get.setSelf({ _tag: outcome._tag });
-      });
-      return { _tag: "loading" };
-    }).pipe(Atom.withLabel(`assistant-citation:history:${key}`));
-  },
+const citedHistoryAtom = Atom.family(({ key, ...target }: CitedHistoryKey) =>
+  Atom.make((get): CitedHistory => {
+    const controller = new AbortController();
+    get.addFinalizer(() => controller.abort());
+    void loadHistoryThrough({
+      registry: get.registry,
+      target,
+      signal: controller.signal,
+    }).then((outcome) => {
+      if (outcome._tag !== "aborted") get.setSelf({ _tag: outcome._tag });
+    });
+    return { _tag: "loading" };
+  }).pipe(Atom.withLabel(`assistant-citation:history:${key}`)),
 );
 
 const NO_CITED_HISTORY_ATOM = Atom.make<CitedHistory>({ _tag: "loading" });

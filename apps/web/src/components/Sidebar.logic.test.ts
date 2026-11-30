@@ -259,6 +259,23 @@ describe("resolveSidebarThreadStatus", () => {
     ).toBe("input");
   });
 
+  it("shows a compacting fork as Summarizing, and a failed one as Summary failed", () => {
+    const startedAt = "2026-03-09T10:00:00.000Z";
+    const pillInput = {
+      ...idle,
+      hasActionableProposedPlan: false,
+      interactionMode: "default" as const,
+      latestRun: null,
+    };
+    const running = { ...pillInput, forkCompaction: { status: "running" as const, startedAt } };
+    const failed = { ...pillInput, forkCompaction: { status: "failed" as const, startedAt } };
+    expect(resolveSidebarThreadStatus(running)).toBe("summarizing");
+    expect(resolveThreadStatusPill({ thread: running })).toMatchObject({ label: "Summarizing" });
+    expect(resolveSidebarThreadStatus(failed)).toBe("summary_failed");
+    expect(resolveThreadStatusPill({ thread: failed })).toMatchObject({ label: "Summary failed" });
+    expect(resolveSidebarThreadStatus({ ...idle, forkCompaction: null })).toBe("ready");
+  });
+
   it("keeps usage-limit stops Limited and visible until the thread recovers", () => {
     const limited = {
       ...runtime,

@@ -91,6 +91,8 @@ export interface TimelineRowSharedState {
         readonly start: (messageId: MessageId) => void;
       }
     | undefined;
+  /** Loads history through a message, then scrolls to it (or to the marker just above it). */
+  onRevealMessage: ((messageId: MessageId) => void) | undefined;
   onToggleTurnFold: (runId: RunId) => void;
   onToggleAttemptFold: (attemptId: RunAttemptId) => void;
   onFileOpen: (attachment: ChatFileAttachment) => void;

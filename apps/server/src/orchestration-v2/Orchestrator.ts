@@ -4722,7 +4722,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId: command.targetThreadId,
       providerInstanceId: targetThread.providerInstanceId,
       occurredAt: now,
-      payload: targetThread,
+      payload:
+        command.compactUpTo === undefined
+          ? targetThread
+          : { ...targetThread, forkCompaction: { status: "running", startedAt: now } },
     });
     yield* emitEvent({
       type: "context-transfer.created",
@@ -4804,6 +4807,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               summary: command.summary,
               ...(command.tokensAfter === undefined ? {} : { tokensAfter: command.tokensAfter }),
               ...(command.strategyId === undefined ? {} : { strategyId: command.strategyId }),
+              ...(command.cutMessageNumber === undefined
+                ? {}
+                : { cutMessageNumber: command.cutMessageNumber }),
             },
           }
         : command.type === "thread.fork-compaction.fail"
@@ -4838,6 +4844,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       providerInstanceId: projection.thread.providerInstanceId,
       occurredAt: now,
       payload: { ...next, updatedAt: now },
+    });
+    // Thread lists read shells, which carry no transfers.
+    const forkCompaction =
+      next.compaction?.status === "running"
+        ? { status: "running" as const, startedAt: now }
+        : next.compaction?.status === "failed"
+          ? {
+              status: "failed" as const,
+              startedAt: projection.thread.forkCompaction?.startedAt ?? transfer.updatedAt,
+            }
+          : null;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "thread.metadata-updated",
+      threadId: command.threadId,
+      providerInstanceId: projection.thread.providerInstanceId,
+      occurredAt: now,
+      payload: { ...projection.thread, forkCompaction },
     });
     if (command.type === "thread.fork-compaction.resolve" && command.choice === "retry") {
       yield* Ref.update(effects, (existing) => [

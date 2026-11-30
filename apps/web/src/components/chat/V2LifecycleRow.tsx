@@ -61,6 +61,7 @@ import { getTriggerDisplayModelName } from "./providerIconUtils";
 import { ProviderInstanceIcon, providerTextColor } from "./ProviderInstanceIcon";
 import { cn } from "~/lib/utils";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
+import { ForkDividerCompaction } from "./ForkCompactionMarkerRow";
 import { subagentResumedSince } from "./V2LifecycleRow.logic";
 import { Button, InlineButton } from "../ui/button";
 import { T3Wordmark } from "../T3Wordmark";
@@ -102,6 +103,11 @@ export function V2LifecycleRow(props: {
         icon={GitForkIcon}
         actionLabel={item.source.type === "run" ? "Open source conversation" : "Open fork"}
         onAction={() => props.onOpenThread(relatedThreadId)}
+        trailing={
+          item.source.type === "run" ? (
+            <ForkDividerCompaction forkThreadId={item.targetThreadId} />
+          ) : null
+        }
       />
     );
   }

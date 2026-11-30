@@ -18,7 +18,10 @@ function scriptedHistory(snapshots: ReadonlyArray<CitedThreadSnapshot | null>) {
     get loads() {
       return loads;
     },
-    run: (results: ReadonlyArray<"loaded" | "noop" | "error"> = []) =>
+    run: (
+      results: ReadonlyArray<"loaded" | "noop" | "error"> = [],
+      anyMessage?: Parameters<typeof loadCitedHistory>[0]["anyMessage"],
+    ) =>
       loadCitedHistory({
         signal: controller.signal,
         readThread: async () => snapshots[Math.min(reads++, snapshots.length - 1)] ?? null,
@@ -26,6 +29,7 @@ function scriptedHistory(snapshots: ReadonlyArray<CitedThreadSnapshot | null>) {
           const result = results[loads++] ?? "loaded";
           return result === "error" ? { _tag: "error", message: "offline" } : { _tag: result };
         },
+        ...(anyMessage === undefined ? {} : { anyMessage }),
       }),
   };
 }
@@ -63,6 +67,18 @@ describe("loadCitedHistory", () => {
       _tag: "failed",
       title: "The citation does not refer to an assistant response",
     });
+  });
+
+  it("finds a user message, with its own failure copy, when any message is wanted", async () => {
+    const anyMessage = {
+      couldNotLoad: { _tag: "failed", title: "Could not load", description: "" },
+      unavailable: { _tag: "failed", title: "Unavailable", description: "" },
+    } as const;
+    const found = scriptedHistory([notLoaded, { message: "other", hasMoreHistory: true }]);
+    await expect(found.run([], anyMessage)).resolves.toEqual({ _tag: "found" });
+    expect(found.loads).toBe(1);
+    const gone = scriptedHistory([{ message: null, hasMoreHistory: false }]);
+    await expect(gone.run([], anyMessage)).resolves.toMatchObject({ title: "Unavailable" });
   });
 
   it("stops on a failed page", async () => {

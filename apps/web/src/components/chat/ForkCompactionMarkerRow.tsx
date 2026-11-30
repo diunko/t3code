@@ -1,14 +1,18 @@
+import { useAtomValue } from "@effect/atom-react";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { ArrowRightIcon, CircleAlertIcon, Minimize2Icon } from "lucide-react";
 import { use, useState } from "react";
 
 import { useNowSecond } from "../../hooks/useNowSecond";
-import { threadEnvironment } from "../../state/threads";
+import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatElapsedDurationLabel } from "../../timestampFormat";
 import { useTranscriptMode } from "../../transcriptModeStore";
 import { cn } from "~/lib/utils";
-import { Button } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
+import { forkDividerCompactionStatus } from "./forkCompaction.logic";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { TimelineRowCtx } from "./timelineRowContext";
 
@@ -102,5 +106,90 @@ export function ForkCompactionMarkerRow({ row }: { row: ForkCompactionRow }) {
         </>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The summary's status beside the fork's "Forked from conversation" divider, which stays near
+ * the bottom while the marker itself can sit many unloaded turns up.
+ */
+export function ForkDividerCompaction({ forkThreadId }: { forkThreadId: ThreadId }) {
+  const ctx = use(TimelineRowCtx);
+  // A divider inherited from an ancestor fork has no transfer in this thread.
+  if (ctx.threadRef === null || ctx.threadRef.threadId !== forkThreadId) return null;
+  return <ForkDividerCompactionStatus threadRef={ctx.threadRef} />;
+}
+
+function ForkDividerCompactionStatus({ threadRef }: { threadRef: ScopedThreadRef }) {
+  const ctx = use(TimelineRowCtx);
+  const resolve = useAtomCommand(threadEnvironment.resolveForkCompaction);
+  const transfer = useAtomValue(environmentThreadDetails.quietThreadAtom(threadRef), (thread) =>
+    thread?.projection.contextTransfers.findLast(
+      (candidate) =>
+        candidate.type === "fork" &&
+        candidate.targetThreadId === threadRef.threadId &&
+        candidate.compaction !== undefined,
+    ),
+  );
+  const compaction = transfer?.compaction;
+  if (transfer === undefined || compaction === undefined) return null;
+  const status = forkDividerCompactionStatus(compaction);
+  const onReveal = ctx.onRevealMessage;
+  return (
+    <span
+      className={cn(
+        "flex min-w-0 flex-wrap items-center gap-1.5",
+        status.kind === "failed" && "text-destructive",
+      )}
+    >
+      <span aria-hidden="true">·</span>
+      {status.kind === "running" ? (
+        <span>
+          Summarizing… <RunningElapsed startedAt={DateTime.formatIso(transfer.updatedAt)} />
+        </span>
+      ) : status.kind === "failed" ? (
+        <>
+          <span>Summary failed</span>
+          {ctx.canOperateThread ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <InlineButton
+                tone="destructive"
+                onClick={() =>
+                  void resolve({
+                    environmentId: threadRef.environmentId,
+                    input: { threadId: threadRef.threadId, choice: "retry" },
+                  })
+                }
+              >
+                Retry
+              </InlineButton>
+            </>
+          ) : null}
+        </>
+      ) : (
+        <>
+          <span>{status.label}</span>
+          {status.tokens === null ? null : (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">{status.tokens}</span>
+            </>
+          )}
+          {onReveal === undefined ? null : (
+            <>
+              <span aria-hidden="true">·</span>
+              <InlineButton
+                tone="muted"
+                aria-label="Show where the conversation was summarized"
+                onClick={() => onReveal(compaction.cutMessageId)}
+              >
+                Show
+              </InlineButton>
+            </>
+          )}
+        </>
+      )}
+    </span>
   );
 }

@@ -13,6 +13,8 @@ export function TimelineSystemDivider(props: {
   readonly wrapDetail?: boolean;
   readonly actionLabel?: string;
   readonly onAction?: () => void;
+  /** Shown after the label, outside its action button, so it can hold controls of its own. */
+  readonly trailing?: ReactNode;
 }) {
   const Icon = props.icon;
   const content = (
@@ -63,6 +65,7 @@ export function TimelineSystemDivider(props: {
           {content}
         </span>
       )}
+      {props.trailing}
       <span aria-hidden="true" className="h-px flex-1 bg-border/70" />
     </div>
   );

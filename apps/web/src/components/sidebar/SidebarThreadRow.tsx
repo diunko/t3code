@@ -721,14 +721,16 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     isSelected,
   });
   const topStatus =
-    status === "preparing" || status === "working"
+    status === "preparing" || status === "working" || status === "summarizing"
       ? {
           label:
             status === "preparing"
               ? "Setting up"
-              : thread.goal?.status === "active"
-                ? "Goal"
-                : "Working",
+              : status === "summarizing"
+                ? "Summarizing"
+                : thread.goal?.status === "active"
+                  ? "Goal"
+                  : "Working",
           icon: "working" as const,
           className: "text-info-foreground",
         }
@@ -762,9 +764,9 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                     icon: "failed" as const,
                     className: "text-warning-foreground",
                   }
-                : status === "failed"
+                : status === "failed" || status === "summary_failed"
                   ? {
-                      label: "Failed",
+                      label: status === "failed" ? "Failed" : "Summary failed",
                       icon: "failed" as const,
                       className: "text-error-foreground",
                     }
@@ -1500,7 +1502,13 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                             BackgroundThreadAnnouncer and the open thread's
                             timeline speak status changes instead. */}
                           {topStatus.label}
-                          {status === "preparing" || status === "working" ? (
+                          {status === "summarizing" ? (
+                            <span aria-hidden>
+                              <WorkingDuration
+                                startedAt={thread.forkCompaction?.startedAt ?? null}
+                              />
+                            </span>
+                          ) : status === "preparing" || status === "working" ? (
                             <span aria-hidden>
                               <WorkingDuration startedAt={resolveWorkingStartedAt(thread)} />
                             </span>

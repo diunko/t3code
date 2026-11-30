@@ -43,9 +43,6 @@ Generalized for Cursor (`du-local/compaction-cursor/working-docs/01`, "How it pl
 
 Not done:
 - Deleting a fork does not delete its prepared session file.
-- Sidebar busy state (web and mobile): the sidebars read the thread shell, which carries
-  `titleRegeneration` but no context transfers. It needs a thread field set alongside the
-  transfer, like `titleRegeneration`. The marker in the thread shows progress meanwhile.
 - Mobile shows the marker through its generic `compaction` divider ("Context compacted
   322k → 101k"); a failed marker shows no reason there, since mobile reads failures from
   `summary` and this one is in `failureMessage`.
@@ -186,9 +183,10 @@ stays provider-neutral.
   `makeForkMarkerTurnItem`. Reusing the existing `"compaction"` turn item type with extra optional
   fields is cheaper than adding a new type. A new type means every exhaustive switch on web and
   mobile needs a case. Render it near `V2LifecycleRow` and the existing compaction row.
-- **Sidebar busy state:** follow `titleRegeneration`. Web uses it in `SidebarThreadRow.tsx`, mobile
-  in `thread-list-v2-items.tsx` and `ThreadNavigationSidebar.tsx`. Show the busy state when the
-  thread's fork transfer has a running compaction.
+- **Sidebar busy state:** **Built:** the shell carries no transfers, so the orchestrator mirrors
+  the compaction onto the thread as `forkCompaction` (running or failed, cleared otherwise),
+  like `titleRegeneration`. Web derives the pill in `resolveSidebarThreadStatus`
+  (`Sidebar.logic.ts`), mobile in `resolveThreadListV2Status` (`threadListV2.ts`).
 
 ## Entry point and the cheap client-side check
 

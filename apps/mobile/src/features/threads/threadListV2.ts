@@ -68,8 +68,10 @@ export type ThreadListV2Status =
   | "input"
   | "request"
   | "working"
+  | "summarizing"
   | "waiting"
   | "failed"
+  | "summary_failed"
   | "limited"
   | "ready";
 export type ThreadListV2SwipeAction = "archive" | "settle" | "unsettle" | "snooze" | "unsnooze";
@@ -266,6 +268,7 @@ export function resolveThreadListV2Status(
     | "pendingGuestMessageCount"
     | "runtime"
     | "blockedOnThreadWait"
+    | "forkCompaction"
   >,
 ): ThreadListV2Status {
   if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
@@ -278,6 +281,9 @@ export function resolveThreadListV2Status(
   if ((thread.pendingGuestMessageCount ?? 0) > 0) {
     return "request";
   }
+  // A compacting fork has no run of its own yet, and refuses sends until this settles.
+  if (thread.forkCompaction?.status === "running") return "summarizing";
+  if (thread.forkCompaction?.status === "failed") return "summary_failed";
   if (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) {
     return "waiting";
   }

@@ -246,6 +246,8 @@ export const OrchestrationV2ForkCompaction = Schema.Struct({
   message: Schema.optional(TrimmedNonEmptyString),
   /** The summary strategy the attempt ran, such as `prompt:claude-default`. */
   strategyId: Schema.optional(TrimmedNonEmptyString),
+  /** The cut message's 1-based position among the user messages the fork carries. */
+  cutMessageNumber: Schema.optional(PositiveInt),
 });
 export type OrchestrationV2ForkCompaction = typeof OrchestrationV2ForkCompaction.Type;
 
@@ -462,6 +464,18 @@ const LenientThreadOpens = Schema.NullOr(OrchestrationV2ThreadOpens).pipe(
   Schema.catchDecoding(() => Effect.succeedSome(null)),
 );
 
+/** A compacted fork's summary while it runs or after it failed, for thread lists. */
+const threadForkCompactionFields = {
+  status: Schema.Literals(["running", "failed"]),
+  startedAt: Schema.DateTimeUtc,
+};
+export const OrchestrationV2ThreadForkCompaction = Schema.Struct(threadForkCompactionFields);
+export type OrchestrationV2ThreadForkCompaction = typeof OrchestrationV2ThreadForkCompaction.Type;
+const OrchestrationV2ThreadForkCompactionJson = Schema.Struct({
+  ...threadForkCompactionFields,
+  startedAt: Schema.DateTimeUtcFromString,
+});
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -525,6 +539,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
       }),
     ),
   ),
+  forkCompaction: Schema.optional(Schema.NullOr(OrchestrationV2ThreadForkCompaction)),
   rollbackRequestId: Schema.optional(CommandId),
   rollbackFailure: Schema.optional(
     Schema.NullOr(
@@ -2223,6 +2238,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
       }),
     ),
   ),
+  forkCompaction: Schema.optional(Schema.NullOr(OrchestrationV2ThreadForkCompaction)),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
@@ -2369,6 +2385,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
       }),
     ),
   ),
+  forkCompaction: Schema.optional(Schema.NullOr(OrchestrationV2ThreadForkCompactionJson)),
   deletedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
 }));
 export type OrchestrationV2AppThreadJson = typeof OrchestrationV2AppThreadJson.Type;
@@ -2807,6 +2824,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
       }),
     ),
   ),
+  forkCompaction: Schema.optional(Schema.NullOr(OrchestrationV2ThreadForkCompactionJson)),
   deletedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
 }));
 export type OrchestrationV2ThreadShellJson = typeof OrchestrationV2ThreadShellJson.Type;
@@ -3580,6 +3598,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     summary: Schema.String,
     tokensAfter: Schema.optional(NonNegativeInt),
     strategyId: Schema.optional(TrimmedNonEmptyString),
+    cutMessageNumber: Schema.optional(PositiveInt),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.fork-compaction.fail"),

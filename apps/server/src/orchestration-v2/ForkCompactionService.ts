@@ -5,6 +5,7 @@ import {
 } from "@t3tools/shared/compaction/summaryStrategies";
 import {
   CommandId,
+  isCompactionCommandMessage,
   latestProviderTurnForAttempt,
   type MessageId,
   type OrchestrationV2ProviderThread,
@@ -171,6 +172,18 @@ const make = Effect.gen(function* () {
       (candidate) => candidate.id === input.cutMessageId,
     );
     if (cutMessage === undefined) return yield* refuse("The chosen message is gone.");
+    const cutMessageNumber =
+      1 +
+      conversation
+        .slice(0, cutIndex)
+        .reduce(
+          (count, { level, run }) =>
+            count +
+            level.records.messages.filter(
+              (message) => message.runId === run.id && !isCompactionCommandMessage(message),
+            ).length,
+          0,
+        );
 
     return {
       sourceThread: source.records.thread,
@@ -179,6 +192,7 @@ const make = Effect.gen(function* () {
         (session) => session.id === current.providerSessionId,
       ),
       providerSessionId: current.providerSessionId,
+      cutMessageNumber,
       adapterInput: {
         requestId: input.requestId,
         providerThreadChain,
@@ -215,6 +229,7 @@ const make = Effect.gen(function* () {
     if (transfer === undefined || compaction === undefined) return;
 
     let strategyId: SummaryStrategy["id"] | undefined;
+    let cutMessageNumber: number | undefined;
     const outcome = yield* Effect.gen(function* () {
       if (sourceRunId === undefined) return yield* refuse("The fork has no source turn.");
       const prepared = yield* prepare({
@@ -257,6 +272,7 @@ const make = Effect.gen(function* () {
         });
       }
       strategyId = strategy.id;
+      cutMessageNumber = prepared.cutMessageNumber;
       return yield* session.compactFork({
         ...prepared.adapterInput,
         summaryStrategy: strategy,
@@ -290,6 +306,7 @@ const make = Effect.gen(function* () {
       headMessageId: outcome.value.headMessageId,
       summary: outcome.value.summary,
       ...(strategyId === undefined ? {} : { strategyId }),
+      ...(cutMessageNumber === undefined ? {} : { cutMessageNumber }),
       ...(outcome.value.tokensAfter === undefined
         ? {}
         : { tokensAfter: outcome.value.tokensAfter }),

@@ -648,6 +648,8 @@ export interface ThreadStatusPill {
     | "Awaiting Input"
     | "Guest Request"
     | "Waiting"
+    | "Summarizing"
+    | "Summary failed"
     | "Plan Ready";
   colorClass: string;
   dotClass: string;
@@ -668,6 +670,7 @@ type ThreadStatusInput = Pick<
   lastVisitedAt?: string | null | undefined;
   pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"] | undefined;
   blockedOnThreadWait?: boolean | undefined;
+  forkCompaction?: SidebarThreadSummary["forkCompaction"] | undefined;
 };
 
 /**
@@ -819,8 +822,10 @@ export type SidebarThreadStatus =
   | "request"
   | "preparing"
   | "working"
+  | "summarizing"
   | "waiting"
   | "failed"
+  | "summary_failed"
   | "limited"
   | "ready";
 
@@ -839,7 +844,12 @@ export function shouldRecedeSidebarThread(input: {
   ) {
     return false;
   }
-  if (input.status === "preparing" || input.status === "working" || input.status === "waiting") {
+  if (
+    input.status === "preparing" ||
+    input.status === "working" ||
+    input.status === "summarizing" ||
+    input.status === "waiting"
+  ) {
     return true;
   }
   if (input.status === "ready" || input.status === "approval") {
@@ -856,6 +866,7 @@ type SidebarThreadStatusInput = Pick<
   | "pendingGuestMessageCount"
   | "runtime"
   | "blockedOnThreadWait"
+  | "forkCompaction"
 >;
 
 export function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): SidebarThreadStatus {
@@ -869,6 +880,9 @@ export function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): Si
   if ((thread.pendingGuestMessageCount ?? 0) > 0) {
     return "request";
   }
+  // A compacting fork has no run of its own yet, and refuses sends until this settles.
+  if (thread.forkCompaction?.status === "running") return "summarizing";
+  if (thread.forkCompaction?.status === "failed") return "summary_failed";
   if (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) {
     return "waiting";
   }
@@ -906,13 +920,15 @@ export function resolveSidebarFolderDot(
   ) {
     return "attention";
   }
-  if (statuses.has("failed")) return "failed";
+  if (statuses.has("failed") || statuses.has("summary_failed")) return "failed";
   // Rows show Done only for ready threads, so the dot follows the same rule.
   const hasUnread = threads.some(
     (thread) => resolveSidebarThreadStatus(thread) === "ready" && hasUnseenCompletion(thread),
   );
   if (hasUnread) return "unread";
-  if (statuses.has("working") || statuses.has("preparing")) return "working";
+  if (statuses.has("working") || statuses.has("preparing") || statuses.has("summarizing")) {
+    return "working";
+  }
   return null;
 }
 
@@ -1116,6 +1132,24 @@ export function resolveThreadStatusPill(input: {
       label: "Guest Request",
       colorClass: "text-guest-foreground",
       dotClass: "bg-guest",
+      pulse: false,
+    };
+  }
+
+  if (thread.forkCompaction?.status === "running") {
+    return {
+      label: "Summarizing",
+      colorClass: "text-sky-600 dark:text-sky-300/80",
+      dotClass: "bg-sky-500 dark:bg-sky-300/80",
+      pulse: false,
+    };
+  }
+
+  if (thread.forkCompaction?.status === "failed") {
+    return {
+      label: "Summary failed",
+      colorClass: "text-red-600 dark:text-red-300/90",
+      dotClass: "bg-red-500 dark:bg-red-300/90",
       pulse: false,
     };
   }

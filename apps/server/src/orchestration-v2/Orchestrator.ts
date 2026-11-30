@@ -7216,6 +7216,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               fromSpecificTurn: sourceRun !== null,
               // A prepared compacted session is attached, not forked, so the source may be busy.
               sourceBusy: forkCompaction === undefined && sourceRunsAfterFork.some(isActiveRun),
+              preparedSession: forkCompaction !== undefined,
             }),
           );
     // A portable fork would silently send the full history instead of the prepared summary.
@@ -7230,7 +7231,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const canResolveForkNatively = forkExecution === "native_fork";
     const requiresPortableFork = forkExecution === "portable_context";
 
-    if (canResolveForkNatively) {
+    if (canResolveForkNatively && forkCompaction === undefined) {
       yield* mapDispatchError(command)(
         commandPolicy.ensureNativeFork({
           commandId: command.commandId,

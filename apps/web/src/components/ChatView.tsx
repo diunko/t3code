@@ -1476,6 +1476,7 @@ export default function ChatView(props: ChatViewProps) {
         runs: serverProjection?.runs ?? [],
         providerTurns: serverProjection?.providerTurns ?? [],
         busy: isWorking,
+        driver: conversationProviderStatus.driver,
       })
     : undefined;
   // A failed or running compaction blocks sends on its fork until the user resolves it.

@@ -28,7 +28,8 @@ The source thread and its Claude session are never modified. Undo means deleting
 
 Compacting in place can come later; the cut-point rules below apply to it unchanged.
 
-**Scope:** Claude only. Other providers don't offer the action. It's a service method, so an MCP
+**Scope:** Claude only. Other providers don't offer the action. **Built:** Cursor too, on the
+same T3 side (`du-local/compaction-cursor/working-docs/01`). It's a service method, so an MCP
 tool can use it later.
 
 ## What the user means
@@ -108,8 +109,8 @@ user explicitly asked for the result, and wants to read the summary before sendi
 ### Contracts
 
 - **Capability:** `ServerProvider` gains `supportsPartialCompaction?: boolean`, next to
-  `supportsConversationRollback`, which already gates "Edit from here". Only the Claude provider
-  sets it. Old servers don't send it, so new clients hide the action. Without this flag, an old
+  `supportsConversationRollback`, which already gates "Edit from here". The Claude and Cursor
+  providers set it. Old servers don't send it, so new clients hide the action. Without this flag, an old
   server would quietly ignore `compactUpTo` and make a plain fork.
 - **Request:** `thread.fork` gains `compactUpTo?: { messageId }`.
 - **State:** the transfer record gains an optional `compaction`:

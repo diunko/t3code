@@ -15,6 +15,7 @@ const CompactionRefusal = Schema.Literals([
   "blob-missing",
   "blob-hash-mismatch",
   "source-busy",
+  "not-at-head",
   "run-not-found",
   "no-start-checkpoint",
   "request-id-mismatch",

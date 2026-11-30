@@ -275,3 +275,48 @@ export async function compactAgent(input: CompactInput): Promise<CompactResult> 
   }
   return { agentId, cut, reused: false };
 }
+
+export interface CompactAtHeadInput extends CompactInput {
+  /** The run that left the source in its latest state: the fork point. */
+  readonly headRunId: string;
+}
+
+export interface CompactAtHeadResult extends CompactResult {
+  readonly summary: string;
+  /** An estimate: the source's context size, scaled by the share of message bytes kept. */
+  readonly tokensAfter: number | undefined;
+}
+
+async function messageBytes(store: LocalAgentStore, agentId: string, ids: readonly string[]) {
+  let total = 0;
+  for (const id of ids) total += (await readBlob(store, agentId, id)).length;
+  return total;
+}
+
+/**
+ * `compactAgent` for a fork taken at the source's latest state. Refuses unless `headRunId` left
+ * the source as it is now, so the kept part ends exactly at the fork point.
+ */
+export async function compactAtHead(input: CompactAtHeadInput): Promise<CompactAtHeadResult> {
+  const { store, sourceAgentId, headRunId } = input;
+  const doc = await store.agents.get({ agentId: sourceAgentId });
+  if (doc === null) throw refuse("agent-not-found", `no agent ${sourceAgentId}`);
+  const head = await store.runs.get({ agentId: sourceAgentId, runId: headRunId });
+  const headRoot = head?.latestCheckpointRef?.rootBlobId;
+  if (headRoot === undefined || headRoot !== doc.latestCheckpoint?.rootBlobId) {
+    throw refuse("not-at-head", `${sourceAgentId} changed after run ${headRunId}`);
+  }
+  const result = await compactAgent(input);
+  const platform = await platformFor(store, doc.cwd);
+  const source = await inspectAgent(store, platform, sourceAgentId);
+  const built = await inspectAgent(store, platform, result.agentId);
+  const summary = summaryText(built);
+  if (summary === undefined) {
+    throw refuse("verification-failed", `${result.agentId} has no summary message`);
+  }
+  const before = await messageBytes(store, sourceAgentId, source.messageIds);
+  const after = await messageBytes(store, result.agentId, built.messageIds);
+  const used = source.state.tokenDetails.usedTokens;
+  const tokensAfter = used > 0 && before > 0 ? (used * after) / before : after / 4;
+  return { ...result, summary, tokensAfter: Math.round(tokensAfter) || undefined };
+}

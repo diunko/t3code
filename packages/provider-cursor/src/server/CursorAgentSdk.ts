@@ -18,6 +18,8 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
+import { compactAtHead } from "./compaction/compact.ts";
+import { nativeSummarizer, promptSummarizer } from "./compaction/summarizers.ts";
 import * as CursorSdk from "./CursorSdk.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 
@@ -109,6 +111,27 @@ export interface CursorAgentSdkSession {
   readonly close: Effect.Effect<void, CursorAgentSdkRunnerError>;
 }
 
+export interface CursorAgentSdkCompactInput {
+  /** For the summary call; `local.cwd` names the workspace whose default store holds the agent. */
+  readonly options: AgentOptions;
+  readonly sourceAgentId: string;
+  /** The run whose prompt is the first kept message. */
+  readonly runId: string;
+  /** The run that left the source in its latest state. */
+  readonly headRunId: string;
+  /** Names the new agent, so a retry finds what an earlier attempt built. */
+  readonly seed: string;
+  readonly summary:
+    | { readonly kind: "prompt"; readonly prompt: string }
+    | { readonly kind: "native" };
+}
+
+export interface CursorAgentSdkCompactResult {
+  readonly agentId: string;
+  readonly summary: string;
+  readonly tokensAfter: number | undefined;
+}
+
 export class CursorAgentSdkRunner extends Context.Service<
   CursorAgentSdkRunner,
   {
@@ -116,6 +139,10 @@ export class CursorAgentSdkRunner extends Context.Service<
       input: CursorAgentSdkOpenInput,
     ) => Effect.Effect<CursorAgentSdkSession, CursorAgentSdkRunnerError>;
     readonly assertComplete: Effect.Effect<void, CursorAgentSdkRunnerError>;
+    /** Builds a new agent holding the source compacted at `runId`; absent where unsupported. */
+    readonly compactAgent?: (
+      input: CursorAgentSdkCompactInput,
+    ) => Effect.Effect<CursorAgentSdkCompactResult, CursorAgentSdkRunnerError>;
   }
 >()("@t3tools/provider-cursor/server/CursorAgentSdk/CursorAgentSdkRunner") {}
 
@@ -636,6 +663,44 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
       } satisfies CursorAgentSdkSession;
     }),
     assertComplete: Effect.void,
+    compactAgent: Effect.fn("CursorAgentSdkRunner.compactAgent")(function* (input) {
+      const cwd =
+        typeof input.options.local?.cwd === "string" ? input.options.local.cwd : undefined;
+      if (cwd === undefined) {
+        return yield* runnerError(new Error("Compaction needs the agent's workspace."), "compact");
+      }
+      if (input.options.local?.sandboxOptions?.enabled === false) {
+        yield* primeCursorSandboxSupport(input.options);
+      }
+      return yield* Effect.tryPromise({
+        try: async () => {
+          // The SDK default store normal turns use. It is SQLite in WAL mode with a busy timeout,
+          // so this second connection is safe beside the SDK's own; only new agents are written.
+          const store = await sdk.loadSqlite().SqliteLocalAgentStore.open({ workspaceRef: cwd });
+          try {
+            const result = await compactAtHead({
+              store,
+              sourceAgentId: input.sourceAgentId,
+              runId: input.runId,
+              headRunId: input.headRunId,
+              seed: input.seed,
+              summarize:
+                input.summary.kind === "prompt"
+                  ? promptSummarizer(input.summary.prompt, input.options)
+                  : nativeSummarizer(input.options),
+            });
+            return {
+              agentId: result.agentId,
+              summary: result.summary,
+              tokensAfter: result.tokensAfter,
+            };
+          } finally {
+            await store.dispose();
+          }
+        },
+        catch: (cause) => runnerError(cause, "compact"),
+      });
+    }),
   });
 });
 

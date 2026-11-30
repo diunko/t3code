@@ -68,6 +68,7 @@ import {
   subagentThreadTitle,
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
+import { CursorCompactionError, type CompactionRefusal } from "./compaction/format.ts";
 import { isCursorSdkError } from "./sdk.ts";
 export { cursorSdkModelSelection } from "./sdkModel.ts";
 
@@ -331,6 +332,34 @@ class CursorModelUnavailableError extends Schema.TaggedError<CursorModelUnavaila
   override get message(): string {
     return `Cursor cannot run the model "${this.model}". Cursor only runs models from your Cursor account. Choose one of those, or use OpenCode for OpenRouter and other API-key models.`;
   }
+}
+
+const compactForkError = (reason: string, cause?: unknown) =>
+  new ProviderAdapter.ProviderAdapterCompactForkError({
+    driver: CursorAgentSdk.CURSOR_PROVIDER,
+    reason,
+    ...(cause === undefined ? {} : { cause }),
+  });
+const isProviderAdapterCompactForkError = Schema.is(
+  ProviderAdapter.ProviderAdapterCompactForkError,
+);
+const isCursorCompactionError = Schema.is(CursorCompactionError);
+
+const CURSOR_COMPACTION_REFUSALS: Partial<Record<CompactionRefusal, string>> = {
+  "no-start-checkpoint":
+    "Cursor has no saved state from just before this message, so it can't be cut there.",
+  "nothing-to-summarize": "There's nothing before this message to summarize.",
+  "cut-inside-summary": "This message is from before an earlier Cursor summary.",
+  "not-at-head": "Cursor's conversation changed after the fork point, so it can't be cut exactly.",
+  "source-busy": "Wait for the thread to finish before compacting.",
+};
+
+/** The library's refusals are the failure message; anything else is a retryable build failure. */
+function cursorCompactionFailureMessage(cause: unknown): string {
+  const error = CursorAgentSdk.isCursorAgentSdkRunnerError(cause) ? cause.cause : cause;
+  return isCursorCompactionError(error)
+    ? (CURSOR_COMPACTION_REFUSALS[error.reason] ?? error.message)
+    : "Cursor couldn't build the compacted agent. Retry, or continue with the full history.";
 }
 
 // Uncoded SDK model rejections are identifiable only by message prefix.
@@ -2818,6 +2847,95 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 cause: "Cursor Agent SDK does not expose native agent forks.",
               }),
             ),
+          compactForkSummaryKinds: ["prompt", "native"],
+          compactFork: Effect.fn("CursorAdapterV2.compactFork")(
+            function* (compactInput) {
+              if (runner.compactAgent === undefined) {
+                return yield* compactForkError("This Cursor runtime can't compact a fork.");
+              }
+              if ((yield* Ref.get(activeTurn)) !== null) {
+                return yield* compactForkError("Wait for the thread to finish before compacting.");
+              }
+              // Cursor cuts at the chosen message's own run: its start checkpoint is the state before it.
+              const source = compactInput.providerThreadChain[0];
+              const kept = compactInput.keptTurn;
+              const runId = kept?.nativeTurnRef?.nativeId;
+              const headRunId = compactInput.headTurn.nativeTurnRef?.nativeId;
+              if (
+                source === undefined ||
+                kept?.providerThreadId !== source.id ||
+                compactInput.headTurn.providerThreadId !== source.id ||
+                runId == null ||
+                headRunId == null
+              ) {
+                return yield* compactForkError(
+                  "Cursor didn't run this message in the thread's current agent, so it can't be cut there.",
+                );
+              }
+              if (compactInput.runtimePolicy.cwd === null) {
+                return yield* compactForkError("The thread has no workspace folder.");
+              }
+              const live = yield* Ref.getAndSet(liveAgent, null);
+              if (live !== null) yield* live.session.close.pipe(Effect.ignore);
+              const strategy = compactInput.summaryStrategy;
+              const result = yield* runner.compactAgent({
+                options: makeCursorAgentOptions({
+                  ...(apiKey === undefined ? {} : { apiKey }),
+                  modelSelection: compactInput.modelSelection,
+                  runtimePolicy: compactInput.runtimePolicy,
+                  threadId: compactInput.appThread.id,
+                  // The summary call needs no T3 tools, and Cursor's cache doesn't cross agents.
+                  mcpSession: undefined,
+                  platform,
+                }),
+                sourceAgentId: nativeThreadId(source),
+                runId,
+                headRunId,
+                seed: compactInput.requestId,
+                summary:
+                  strategy.kind === "prompt"
+                    ? { kind: "prompt", prompt: strategy.prompt }
+                    : { kind: "native" },
+              });
+              return {
+                nativeThreadId: result.agentId,
+                // Cursor rollback isn't supported; the head run names where the kept part ends.
+                headMessageId: headRunId,
+                summary: result.summary,
+                ...(result.tokensAfter === undefined ? {} : { tokensAfter: result.tokensAfter }),
+              };
+            },
+            (effect) =>
+              effect.pipe(
+                Effect.mapError((cause) =>
+                  isProviderAdapterCompactForkError(cause)
+                    ? cause
+                    : compactForkError(cursorCompactionFailureMessage(cause), cause),
+                ),
+              ),
+          ),
+          attachPreparedFork: Effect.fn("CursorAdapterV2.attachPreparedFork")(
+            function* (attachInput) {
+              const now = yield* DateTime.now;
+              return makeProviderThread({
+                idAllocator,
+                providerInstanceId: adapterOptions.instanceId,
+                appThreadId: attachInput.targetThreadId,
+                ...(attachInput.ownerNodeId === undefined
+                  ? {}
+                  : { ownerNodeId: attachInput.ownerNodeId }),
+                providerSessionId: input.providerSessionId,
+                nativeThreadId: attachInput.nativeThreadId,
+                forkedFrom: {
+                  providerThreadId: attachInput.sourceProviderThread.id,
+                  ...(attachInput.providerTurnId === undefined
+                    ? {}
+                    : { providerTurnId: attachInput.providerTurnId }),
+                },
+                now,
+              });
+            },
+          ),
         };
         return runtime;
       },

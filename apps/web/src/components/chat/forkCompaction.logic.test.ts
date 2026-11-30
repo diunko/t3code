@@ -1,4 +1,10 @@
-import { MessageId, ProviderDriverKind, RunAttemptId, RunId } from "@t3tools/contracts";
+import {
+  MessageId,
+  ProviderDriverKind,
+  ProviderThreadId,
+  RunAttemptId,
+  RunId,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { deriveForkCompactionReasons } from "./forkCompaction.logic";
@@ -19,9 +25,10 @@ const run = (n: number, status: "completed" | "interrupted" = "completed") => ({
   status,
   activeAttemptId: RunAttemptId.make(`attempt-${n}`),
 });
-const turn = (n: number, nativeId: string | null = `uuid-${n}`) => ({
+const turn = (n: number, nativeId: string | null = `uuid-${n}`, agent = "agent-1") => ({
   runAttemptId: RunAttemptId.make(`attempt-${n}`),
   ordinal: n,
+  providerThreadId: ProviderThreadId.make(agent),
   nativeTurnRef:
     nativeId === null
       ? null
@@ -79,6 +86,33 @@ describe("deriveForkCompactionReasons", () => {
       expected: "Claude didn't record where the turn before this message ended.",
     },
     {
+      name: "offers a Cursor prompt whose own run follows one on the same agent",
+      items: [prompt(1), prompt(2)],
+      runs: [run(1), run(2)],
+      turns: [turn(1, "run-a"), turn(2, "run-b")],
+      busy: false,
+      driver: "cursor",
+      expected: null,
+    },
+    {
+      name: "refuses a Cursor prompt that starts its agent",
+      items: [prompt(1), prompt(2)],
+      runs: [run(1), run(2)],
+      turns: [turn(1, "run-a"), turn(2, "run-b", "agent-2")],
+      busy: false,
+      driver: "cursor",
+      expected: "Cursor has no saved state from just before this message.",
+    },
+    {
+      name: "refuses a Cursor prompt whose run wasn't recorded",
+      items: [prompt(1), prompt(2)],
+      runs: [run(1), run(2)],
+      turns: [turn(1, "run-a")],
+      busy: false,
+      driver: "cursor",
+      expected: "Cursor has no saved state from just before this message.",
+    },
+    {
       name: "leaves an inherited turn to the server",
       items: [prompt(1), prompt(2)],
       runs: [run(2)],
@@ -86,8 +120,14 @@ describe("deriveForkCompactionReasons", () => {
       busy: false,
       expected: null,
     },
-  ])("$name", ({ items, runs, turns, busy, expected }) => {
-    const reasons = deriveForkCompactionReasons({ items, runs, providerTurns: turns, busy });
+  ])("$name", ({ items, runs, turns, busy, driver = "claudeAgent", expected }) => {
+    const reasons = deriveForkCompactionReasons({
+      items,
+      runs,
+      providerTurns: turns,
+      busy,
+      driver,
+    });
     expect(reasons.get(MessageId.make("message-2"))).toBe(expected);
     expect(reasons.get(MessageId.make("message-1"))).toBe(
       "There's nothing before this message to summarize.",
@@ -100,6 +140,7 @@ describe("deriveForkCompactionReasons", () => {
       runs: [run(1)],
       providerTurns: [turn(1)],
       busy: false,
+      driver: "claudeAgent",
     });
     expect(reasons.has(MessageId.make("message-2"))).toBe(false);
   });

@@ -581,6 +581,8 @@ export interface ProviderAdapterV2CompactForkInput {
   readonly providerThreadChain: ReadonlyArray<OrchestrationV2ProviderThread>;
   /** The last turn before the chosen message; the summary covers everything through it. */
   readonly cutTurn: OrchestrationV2ProviderTurn;
+  /** The chosen message's own turn, when it reached the provider; the kept part starts with it. */
+  readonly keptTurn?: OrchestrationV2ProviderTurn;
   /** The fork point's turn; the kept part ends with it. */
   readonly headTurn: OrchestrationV2ProviderTurn;
   readonly cutMessageText: string;

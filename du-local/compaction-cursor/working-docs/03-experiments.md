@@ -204,6 +204,25 @@ The library (04) in `packages/provider-cursor/src/server/compaction/`, its unit 
   `usedTokens` was about 11-12k against the source's 21k. The source's fingerprint was unchanged. The
   kept part held 11 signed reasoning blocks from Haiku, all accepted.
 
+## 2026-11-30 · T3 integration (offline)
+
+No model calls; read from the SDK bundle and checked in tests.
+- **The default store's concurrency:** `@cursor/sdk` 1.2.0 opens `index.db` and each agent's
+  `store.db` with `journal_mode = WAL`, `synchronous = NORMAL` and `busy_timeout = 5000` (the
+  bundle's `initializeDriver`). A second `SqliteLocalAgentStore.open({ workspaceRef: cwd })` in the
+  same process is an ordinary second connection: readers don't block, writers wait up to 5 s.
+- **Default store location:** `getDefaultSdkStateRoot(workspaceRef)` is
+  `<os.homedir()>/.cursor/projects/<slug>/sdk-agent-store/<sha256(workspaceRef)>`, the store an
+  `Agent.create`/`resume` without `local.store` uses. The adapter's compaction opens exactly that,
+  with the runtime policy's `cwd` as `workspaceRef` (the same `cwd` normal turns pass).
+- **Head check:** 03 "T3's Cursor store" found each run's `startCheckpointRef` equal to the previous
+  run's `latestCheckpointRef`, so an idle agent's `latestCheckpoint` is its last run's
+  `latestCheckpointRef`. The adapter refuses (`not-at-head`) unless the fork point's run is that
+  run. Not yet checked on a real thread whose last run failed.
+- **Through T3:** an orchestration test runs a Cursor-driver fork compaction through the outbox
+  effect and the real Cursor adapter (fake SDK runner), then the fork's first send attaches the
+  prepared agent and resumes it by id.
+
 ## Related evidence from the Claude work
 
 `du-local/compaction/runs/2026-11-29-units-fork2-claude-default/summarized-session.jsonl`: 11

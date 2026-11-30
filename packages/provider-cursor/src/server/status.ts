@@ -26,6 +26,7 @@ import * as CursorSdkCatalog from "./CursorSdkCatalog.ts";
 const CURSOR_PRESENTATION = {
   displayName: "Cursor",
   supportsConversationRollback: false,
+  supportsPartialCompaction: true,
   showInteractionModeToggle: true,
 } as const;
 const EMPTY_CAPABILITIES: ModelCapabilities = createModelCapabilities({

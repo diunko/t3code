@@ -9,6 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { loadCursorSdk, loadCursorSqlite } from "../sdk.ts";
 import {
   compactAgent,
+  compactAtHead,
   compactedAgentId,
   resolveCutByRun,
   summaryBlob,
@@ -205,14 +206,24 @@ describe("Cursor compaction", () => {
       const agents = (await store.agents.list()).items.map((agent) => agent.agentId).toSorted();
       expect(agents).toEqual([source.agentId, result.agentId].toSorted());
 
-      const retry = await compactAgent({
-        store,
-        sourceAgentId: source.agentId,
-        runId: "run-3",
-        seed: "thread-1",
-        summarize: () => Promise.reject(new Error("a verified result needs no summary")),
+      const retryAt = (headRunId: string) =>
+        compactAtHead({
+          store,
+          sourceAgentId: source.agentId,
+          runId: "run-3",
+          headRunId,
+          seed: "thread-1",
+          summarize: () => Promise.reject(new Error("a verified result needs no summary")),
+        });
+      // Run 4 came after run 3, so a fork taken at run 3 would keep messages past its point.
+      await expectRefusal(retryAt("run-3"), "not-at-head");
+      const retry = await retryAt("run-4");
+      expect(retry).toEqual({
+        ...result,
+        reused: true,
+        summary: "Planted: the answer is FORTY-TWO.",
+        tokensAfter: expect.any(Number),
       });
-      expect(retry).toEqual({ ...result, reused: true });
       expect(await fingerprintAgent(store, source.agentId)).toBe(before);
     },
   );

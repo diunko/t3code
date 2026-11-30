@@ -213,6 +213,8 @@ export interface CommandPolicyV2Shape {
       readonly fromSpecificTurn: boolean;
       /** Later source runs are still active; providers cannot fork a thread mid-turn. */
       readonly sourceBusy: boolean;
+      /** A compacted session was built for the fork, so it is attached rather than forked. */
+      readonly preparedSession?: boolean;
     },
   ) => Effect.Effect<ForkExecutionPolicyV2, CommandPolicyV2Error>;
   readonly ensureRollback: (
@@ -377,8 +379,9 @@ const decideForkExecution: CommandPolicyV2Shape["decideForkExecution"] = (input)
     input.sameProvider &&
     input.hasStrongNativeSource &&
     !input.sourceBusy &&
-    input.capabilities.threads.canForkThread &&
-    (!input.fromSpecificTurn || input.capabilities.threads.canForkFromTurn) &&
+    (input.preparedSession === true ||
+      (input.capabilities.threads.canForkThread &&
+        (!input.fromSpecificTurn || input.capabilities.threads.canForkFromTurn))) &&
     input.capabilities.identity.nativeThreadIds === "strong";
 
   if (canForkNatively) {

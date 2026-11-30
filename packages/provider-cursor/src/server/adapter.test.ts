@@ -9,6 +9,8 @@ import {
   ProjectId,
   ProviderInstanceId,
   ProviderSessionId,
+  ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
@@ -19,6 +21,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
@@ -34,6 +37,7 @@ import {
   nestedToolCallFromEnvelope,
 } from "./adapter.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
+import { CursorCompactionError } from "./compaction/format.ts";
 import { loadCursorSdk } from "./sdk.ts";
 
 const { ConfigurationError } = loadCursorSdk();
@@ -1594,6 +1598,180 @@ describe("CursorAdapterV2", () => {
         })
         .pipe(Effect.flip);
       assert.equal(makeProviderFailure({ cause: sendFailure }).message, expected);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    {
+      name: "builds with the native summarizer",
+      keptThread: "source",
+      fails: undefined,
+      expected: {
+        nativeThreadId: "agent-compacted",
+        headMessageId: "sdk-run-3",
+        summary: "S",
+        tokensAfter: 9,
+      },
+    },
+    {
+      name: "refuses a run on another agent",
+      keptThread: "other",
+      fails: undefined,
+      expected:
+        "Cursor didn't run this message in the thread's current agent, so it can't be cut there.",
+    },
+    {
+      name: "explains a known library refusal",
+      keptThread: "source",
+      fails: new CursorCompactionError({ reason: "no-start-checkpoint", detail: "run-2" }),
+      expected:
+        "Cursor has no saved state from just before this message, so it can't be cut there.",
+    },
+    {
+      name: "passes an unexplained library refusal through",
+      keptThread: "source",
+      fails: new CursorCompactionError({ reason: "prefix-mismatch", detail: "message 3" }),
+      expected: "Cursor compaction refused (prefix-mismatch): message 3",
+    },
+    {
+      name: "reports a failed build as retryable",
+      keptThread: "source",
+      fails: new Error("down"),
+      expected:
+        "Cursor couldn't build the compacted agent. Retry, or continue with the full history.",
+    },
+  ] as const)("compactFork $name", ({ keptThread, fails, expected }) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-compact-" });
+      const instanceId = ProviderInstanceId.make("cursor");
+      const threadId = ThreadId.make("cursor-compact-thread");
+      const modelSelection = { instanceId, model: "composer-2.5" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: workspace,
+      });
+      const compacts: Array<CursorAgentSdk.CursorAgentSdkCompactInput> = [];
+      const adapter = yield* makeCursorAdapterV2({
+        instanceId,
+        environment: { HOME: workspace },
+      }).pipe(
+        Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
+          assertComplete: Effect.void,
+          open: () => Effect.die("compaction opens no agent through the session"),
+          compactAgent: (input) =>
+            Effect.sync(() => compacts.push(input)).pipe(
+              Effect.andThen(
+                fails === undefined
+                  ? Effect.succeed({ agentId: "agent-compacted", summary: "S", tokensAfter: 9 })
+                  : Effect.fail(
+                      new CursorAgentSdk.CursorAgentSdkRunnerError({
+                        method: "compact",
+                        cause: fails,
+                      }),
+                    ),
+              ),
+            ),
+        }),
+        Effect.provide(TestProviderHost.layer({ cwd: workspace })),
+      );
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("cursor-compact-session"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      const source = {
+        id: ProviderThreadId.make("source"),
+        driver: CursorAgentSdk.CURSOR_PROVIDER,
+        providerInstanceId: instanceId,
+        providerSessionId: ProviderSessionId.make("cursor-compact-session"),
+        appThreadId: threadId,
+        ownerNodeId: null,
+        nativeThreadRef: {
+          driver: CursorAgentSdk.CURSOR_PROVIDER,
+          nativeId: "agent-source",
+          strength: "strong" as const,
+        },
+        nativeConversationHeadRef: null,
+        status: "idle" as const,
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 2,
+        handoffIds: [],
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const turn = (n: number, providerThreadId: string) => ({
+        id: ProviderTurnId.make(`turn-${n}`),
+        providerThreadId: ProviderThreadId.make(providerThreadId),
+        nodeId: NodeId.make(`node-${n}`),
+        runAttemptId: RunAttemptId.make(`attempt-${n}`),
+        nativeTurnRef: {
+          driver: CursorAgentSdk.CURSOR_PROVIDER,
+          nativeId: `sdk-run-${n}`,
+          strength: "strong" as const,
+        },
+        ordinal: n,
+        status: "completed" as const,
+        startedAt: now,
+        completedAt: now,
+      });
+      const result = yield* runtime.compactFork!({
+        requestId: "request-1",
+        providerThreadChain: [source],
+        cutTurn: turn(1, "source"),
+        keptTurn: turn(2, keptThread),
+        headTurn: turn(3, "source"),
+        cutMessageText: "Second",
+        summaryStrategy: { id: "cursor-native", kind: "native" },
+        appThread: {
+          id: threadId,
+          projectId: ProjectId.make("cursor-compact-project"),
+          createdBy: "user",
+          creationSource: "web",
+          title: "Cursor compact",
+          providerInstanceId: instanceId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: source.id,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+        modelSelection,
+        runtimePolicy,
+      }).pipe(Effect.result);
+
+      if (keptThread === "other") {
+        assert.deepEqual(compacts, []);
+      } else {
+        assert.deepInclude(compacts[0], {
+          sourceAgentId: "agent-source",
+          runId: "sdk-run-2",
+          headRunId: "sdk-run-3",
+          seed: "request-1",
+          summary: { kind: "native" },
+        });
+      }
+      const outcome = Result.isSuccess(result) ? result.success : result.failure.message;
+      assert.deepEqual(outcome, expected);
     }).pipe(
       Effect.scoped,
       Effect.provide(

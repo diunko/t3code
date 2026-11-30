@@ -73,7 +73,8 @@ progress, then the token counts and the summary. You can send in the fork once t
 summary is ready. If it fails, retry it or continue with the full history. The
 original thread is never changed; delete the fork to undo. The action is off for
 messages from before a provider switch or an earlier compaction, since Claude no
-longer holds those messages as its own conversation.
+longer holds those messages as its own conversation. Cursor threads offer the same
+action; see [Cursor](./cursor.md#fork-and-compact).
 
 **Compact idle threads** in **Settings > Providers > Advanced** controls this for threads
 over 200,000 tokens. Each Claude provider's settings can override it:

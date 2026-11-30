@@ -38,7 +38,9 @@ Update this as questions are answered. Move each result into 02 and its evidence
    agent's be?
 6. **Concurrency:** what does the SDK do if two processes (T3 and the library, or two T3 servers)
    open the same store? T3 must stop the source's live agent before reading, as the Claude design
-   does.
+   does. **Partly answered:** within T3's process the library's own connection is safe (WAL, 5 s
+   busy timeout; 04 "In T3"), and the adapter closes the live agent first. Two T3 servers on one
+   workspace are still untested.
 
 ### T3 integration
 
@@ -47,8 +49,12 @@ Update this as questions are answered. Move each result into 02 and its evidence
    matching is used.
 8. **Resume through T3's adapter:** T3 opens agents with its own options (MCP servers, mode, sandbox,
    setting sources). Confirm a library-built agent resumes through `runner.open` with `agentId`.
-9. **How the fork's first send adopts the prepared agent** (like `attachPreparedFork` for Claude).
-   The agent id lives in the provider thread's `nativeThreadRef.nativeId` (answered).
+   The wiring is tested with a fake runner; a real resume through T3 is still the manual check.
+9. ~~How the fork's first send adopts the prepared agent~~ **Answered (built):**
+   `attachPreparedFork` returns a provider thread on the new agent id (01, "How it plugs into T3").
+13. **The head check on real data:** a source whose last run failed or was cancelled. If such a run
+    moves the agent's `latestCheckpoint` past the last completed run, `latest_stable` forks of it
+    are refused with `not-at-head`.
 
 ### Behavior
 
@@ -88,6 +94,8 @@ Update this as questions are answered. Move each result into 02 and its evidence
 5. ~~The canary~~ **Done** (04), including Q10 (an Anthropic model).
 6. **Q12, the IDE check,** by hand.
 7. **Q11, the large-size check.**
-8. **T3 integration** on the shared Claude design.
+8. ~~T3 integration~~ **Done** (01 "How it plugs into T3", 04 "In T3"), tested offline.
+9. **Manual check on the dev server:** fork and compact a real Cursor thread, send in the fork, and
+   confirm the new agent id in the thread details and that it recalls the summarized part (Q8, Q13).
 
 Update 01–05 after each step.

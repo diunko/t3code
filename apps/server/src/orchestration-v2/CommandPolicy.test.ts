@@ -247,24 +247,28 @@ it.each(["/compact", " /LOGOUT "])("queues a steer sent while %s runs", (text) =
 const layer = it.layer(CommandPolicy.layer);
 
 layer("CommandPolicyV2", (it) => {
-  it.effect("falls back to portable context when Cursor cannot fork natively", () =>
-    Effect.gen(function* () {
-      const policy = yield* CommandPolicy.CommandPolicyV2;
+  it.effect(
+    "falls back to portable context when Cursor cannot fork natively, unless a compacted agent is prepared",
+    () =>
+      Effect.gen(function* () {
+        const policy = yield* CommandPolicy.CommandPolicyV2;
+        const decide = (preparedSession: boolean) =>
+          policy.decideForkExecution({
+            commandId,
+            threadId,
+            providerInstanceId: ProviderInstanceId.make("cursor"),
+            capabilities: CursorProviderCapabilitiesV2,
+            sameProvider: true,
+            hasStrongNativeSource: true,
+            sourceRunStatus: "completed",
+            fromSpecificTurn: true,
+            sourceBusy: false,
+            preparedSession,
+          });
 
-      const result = yield* policy.decideForkExecution({
-        commandId,
-        threadId,
-        providerInstanceId: ProviderInstanceId.make("cursor"),
-        capabilities: CursorProviderCapabilitiesV2,
-        sameProvider: true,
-        hasStrongNativeSource: true,
-        sourceRunStatus: "completed",
-        fromSpecificTurn: true,
-        sourceBusy: false,
-      });
-
-      assert.equal(result, "portable_context");
-    }),
+        assert.equal(yield* decide(false), "portable_context");
+        assert.equal(yield* decide(true), "native_fork");
+      }),
   );
 
   it.effect("forks a busy source through portable context", () =>

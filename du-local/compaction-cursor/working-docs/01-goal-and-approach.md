@@ -150,10 +150,32 @@ Refuse when:
 No text matching: T3 appends its own instructions to every Cursor `<user_query>`, so the text never
 equals T3's message.
 
-## What's reused from the Claude work
+## How it plugs into T3
 
-- **The T3 side:** the fork with `compactUpTo`, the outbox effect, the transfer's `compaction` state,
-  the marker, sends blocked while running, the `supportsPartialCompaction` capability, and the
-  evaluation bench (`du-local/compaction/working-docs/03`).
-- **Cursor-specific:** the adapter's compaction method and attaching the prepared agent on first
-  send, built on the library (04).
+**Built (2026-11-30).** The T3 side is the Claude one, unchanged in shape: the fork with
+`compactUpTo`, the `fork.compact` outbox effect, `ForkCompactionService`, the transfer's
+`compaction` state, the marker, sends blocked while running, and first-send attach in
+`ProviderTurnStartService`. Cursor's ServerProvider reports `supportsPartialCompaction: true`.
+
+- **Which run is the cut.** The service still finds the turn before X (for Claude's cursor and the
+  "previous turn completed" check) and now also passes X's own turn (`keptTurn`). Cursor uses
+  `keptTurn.nativeTurnRef` (the SDK run id), and the fork point's turn (`headTurn`) as the head.
+  Both must be on the source's current provider thread, otherwise the cut is refused: Cursor got
+  that history as a handoff into a fresh agent.
+- **Adapter `compactFork`:** closes the live agent, then calls the runner's `compactAgent` with
+  the source agent id, the two run ids, the request id as seed, and the strategy (`prompt` →
+  `promptSummarizer(strategy.prompt)`, `native` → `nativeSummarizer`). Returns the new agent id as
+  `nativeThreadId`, the head run id as `headMessageId` (Cursor has no rollback to need more), the
+  summary and the estimated `tokensAfter`. Library refusals become the failure message; a few
+  common ones are reworded, the rest show the library's own text.
+- **Adapter `attachPreparedFork`:** a provider thread whose `nativeThreadRef` is the new agent,
+  `forkedFrom` the source. Later turns resume it like any Cursor agent.
+- **Orchestrator:** Cursor can't fork natively, so the send-time fork policy would have chosen a
+  portable handoff and refused the send. `decideForkExecution` takes `preparedSession`: a prepared
+  compacted session resolves as `native_fork` without `canForkThread`, and `ensureNativeFork` is
+  skipped for it. Claude, which can fork natively, decides the same as before.
+- **Web check:** `deriveForkCompactionReasons` takes the driver. For Cursor it requires X's own run
+  to be recorded and on the same provider thread as the run before it, i.e. not the agent's first
+  run, which has no start checkpoint.
+- **A compacted Cursor fork compacts again:** its agent's runs have start checkpoints (the first
+  one starts from the compacted root), and the cut must be at or after the summary.

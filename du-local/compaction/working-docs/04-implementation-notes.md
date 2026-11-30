@@ -31,6 +31,16 @@ approximate and drift; search by name. Items once marked **verify** now say what
   `forkCompaction.logic.ts`, the marker in `ForkCompactionMarkerRow.tsx`, the failed-summary
   banner in `ComposerForkCompaction.tsx`, send blocking in `ChatView.tsx`.
 
+Generalized for Cursor (`du-local/compaction-cursor/working-docs/01`, "How it plugs into T3"):
+- The adapter input carries `keptTurn` (the chosen message's own turn) besides `cutTurn` (the turn
+  before it). Claude ignores it; Cursor cuts at its run.
+- The send-time fork policy treated a compacted fork as a native fork, which needs
+  `canForkThread`. `decideForkExecution` takes `preparedSession`, and `ensureNativeFork` is skipped
+  for a prepared session; Claude decides as before.
+- The handoff refusal in `ForkCompactionService` names "the agent", not Claude.
+- The web check takes the driver: Claude checks the previous turn's cursor, Cursor checks that the
+  message's own run follows an earlier run on the same provider thread.
+
 Not done:
 - Deleting a fork does not delete its prepared session file.
 - Sidebar busy state (web and mobile): the sidebars read the thread shell, which carries

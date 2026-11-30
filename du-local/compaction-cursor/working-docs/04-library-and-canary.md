@@ -119,6 +119,23 @@ A script, never run in CI or by `vp test`: `vp run compaction:canary` in `packag
 
 ## In T3
 
-The Cursor adapter implements the compaction method from the Claude design using the library
-(`compactAgent` with the turn's run id and a seed from the fork), and its first send resumes the
-prepared agent. The rest of the T3 side is shared with the Claude implementation.
+**Built (2026-11-30).** Three layers, each tested at its own level:
+- **Library:** `compactAtHead` wraps `compactAgent`. It first refuses (`not-at-head`) unless the
+  fork point's run left the source in its latest state, then reads the summary back from the built
+  agent and estimates its context: the source's `tokenDetails.usedTokens` scaled by the share of
+  message bytes kept (bytes / 4 when the source reports none). The fork's first turn reports the
+  exact count.
+- **Runner:** `CursorAgentSdkRunner.compactAgent` (optional, so test fakes needn't implement it)
+  opens the SDK default SQLite store for the workspace (`SqliteLocalAgentStore.open({ workspaceRef:
+  cwd })`), runs `compactAtHead` with `promptSummarizer` or `nativeSummarizer`, and disposes the
+  store. The summary call gets the thread's agent options (model, key, sandbox, setting sources)
+  but no T3 MCP server.
+- **Adapter:** `compactFork` (`compactForkSummaryKinds: ["prompt", "native"]`) and
+  `attachPreparedFork`, as in 01 "How it plugs into T3".
+
+**Store and concurrency.** The library writes to the same SQLite files T3's normal turns use, through
+its own connection. That is safe because the SDK runs those files in WAL mode with a 5 s busy
+timeout (03, "T3 integration"), and the library writes only new agents' rows and per-agent files;
+it reads the source. The adapter closes the source's live agent first, as Claude does, so no run
+writes the source meanwhile, and the library's before/after fingerprint refuses if anything did.
+Two T3 servers on one workspace remain Q6.

@@ -20,9 +20,14 @@ export function deriveForkCompactionReasons(input: {
   readonly items: ReadonlyArray<{ readonly item: TimelineItem }>;
   readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "status" | "activeAttemptId">>;
   readonly providerTurns: ReadonlyArray<
-    Pick<OrchestrationV2ProviderTurn, "runAttemptId" | "ordinal" | "nativeTurnRef">
+    Pick<
+      OrchestrationV2ProviderTurn,
+      "runAttemptId" | "ordinal" | "nativeTurnRef" | "providerThreadId"
+    >
   >;
   readonly busy: boolean;
+  /** Claude cuts after the turn before the message; Cursor at the message's own run. */
+  readonly driver: string;
 }): ReadonlyMap<MessageId, string | null> {
   const reasons = new Map<MessageId, string | null>();
   const runs = new Map(input.runs.map((run) => [run.id, run]));
@@ -44,11 +49,17 @@ export function deriveForkCompactionReasons(input: {
     }
     const before = previousRunId === null ? undefined : runs.get(previousRunId);
     previousRunId = item.runId;
-    const cursor =
-      before === undefined
+    const turnOf = (run: (typeof input.runs)[number] | undefined) =>
+      run === undefined
         ? undefined
-        : latestProviderTurnForAttempt(input.providerTurns, before.activeAttemptId)?.nativeTurnRef
-            ?.nativeId;
+        : latestProviderTurnForAttempt(input.providerTurns, run.activeAttemptId);
+    const beforeTurn = turnOf(before);
+    const cursor = beforeTurn?.nativeTurnRef?.nativeId;
+    // A Cursor run has a start checkpoint only after an earlier run of the same agent.
+    const ownTurn = turnOf(runs.get(item.runId));
+    const cursorCutMissing =
+      before !== undefined &&
+      (ownTurn?.nativeTurnRef == null || ownTurn.providerThreadId !== beforeTurn?.providerThreadId);
     reasons.set(
       item.messageId,
       index === firstPrompt
@@ -61,9 +72,13 @@ export function deriveForkCompactionReasons(input: {
               ? "This message is from before a provider switch."
               : before !== undefined && before.status !== "completed"
                 ? "The turn before this message didn't complete."
-                : before !== undefined && (cursor == null || cursor.startsWith("turn:"))
-                  ? "Claude didn't record where the turn before this message ended."
-                  : null,
+                : input.driver === "cursor"
+                  ? cursorCutMissing
+                    ? "Cursor has no saved state from just before this message."
+                    : null
+                  : before !== undefined && (cursor == null || cursor.startsWith("turn:"))
+                    ? "Claude didn't record where the turn before this message ended."
+                    : null,
     );
   });
   return reasons;

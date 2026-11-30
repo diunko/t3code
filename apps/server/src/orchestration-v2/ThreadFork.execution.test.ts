@@ -10,6 +10,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
@@ -17,13 +18,17 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import * as CursorAgentSdk from "@t3tools/provider-cursor/server/CursorAgentSdk";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import { ClaudeProviderCapabilitiesV2 } from "./Adapters/ClaudeAdapterV2.ts";
+import * as CursorAdapterV2Testkit from "./Adapters/CursorAdapterV2.testkit.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -1577,3 +1582,281 @@ it.effect("a compacting fork whose source was rewound past the fork point is ref
     assert.include(compaction?.message ?? "", "rewound");
   }).pipe(Effect.provide(forkCases[0]!.layer)),
 );
+
+it.effect("a Cursor fork compaction cuts at the message's own run and resumes that agent", () => {
+  const compacts: Array<CursorAgentSdk.CursorAgentSdkCompactInput> = [];
+  const opens: Array<string | undefined> = [];
+  const runner: CursorAgentSdk.CursorAgentSdkRunner["Service"] = {
+    assertComplete: Effect.void,
+    open: (input) =>
+      Effect.sync(() => {
+        opens.push(input.agentId);
+        const agentId = input.agentId ?? "agent-created";
+        return {
+          agentId,
+          listMessages: Effect.succeed([]),
+          close: Effect.void,
+          send: () =>
+            Effect.succeed({
+              agentId,
+              runId: "run-fork-1",
+              wait: Effect.succeed({
+                id: "run-fork-1",
+                status: "finished" as const,
+                model: { id: "composer-2.5" },
+                durationMs: 1,
+                result: "Done",
+              }),
+              cancel: Effect.void,
+            }),
+        };
+      }),
+    compactAgent: (input) =>
+      Effect.sync(() => {
+        compacts.push(input);
+        return { agentId: "agent-compacted", summary: "Earlier work", tokensAfter: 1_000 };
+      }),
+  };
+  const transcript = {
+    provider: CursorAgentSdk.CURSOR_PROVIDER,
+    protocol: CursorAgentSdk.CURSOR_AGENT_SDK_PROTOCOL,
+    version: "test",
+    scenario: "cursor-fork-compaction",
+    entries: [],
+  };
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const workspace = yield* FileSystem.FileSystem.pipe(
+      Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3-cursor-fork-compaction-" })),
+      Effect.provide(NodeServices.layer),
+    );
+    const now = yield* DateTime.now;
+    const driver = CursorAgentSdk.CURSOR_PROVIDER;
+    const instanceId = ProviderInstanceId.make("cursor");
+    const modelSelection = { instanceId, model: "composer-2.5" };
+    const parentId = ThreadId.make("cursor-compact-parent");
+    const childId = ThreadId.make("cursor-compact-child");
+    const providerThreadId = ProviderThreadId.make("cursor-compact-provider-thread");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("cursor-compact-create"),
+      threadId: parentId,
+      projectId: ProjectId.make("cursor-compact-project"),
+      title: "Cursor compact parent",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: workspace,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("cursor-compact-provider-thread"),
+          type: "provider-thread.updated",
+          threadId: parentId,
+          occurredAt: now,
+          payload: {
+            id: providerThreadId,
+            driver,
+            providerInstanceId: instanceId,
+            providerSessionId: ProviderSessionId.make("cursor-compact-session"),
+            appThreadId: parentId,
+            ownerNodeId: null,
+            nativeThreadRef: { driver, nativeId: "agent-source", strength: "strong" },
+            nativeConversationHeadRef: null,
+            status: "idle",
+            firstRunOrdinal: 1,
+            lastRunOrdinal: 2,
+            handoffIds: [],
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+        ...[1, 2].flatMap((ordinal) => {
+          const runId = RunId.make(`cursor-compact-run-${ordinal}`);
+          const attemptId = RunAttemptId.make(`cursor-compact-attempt-${ordinal}`);
+          const providerTurnId = ProviderTurnId.make(`cursor-compact-turn-${ordinal}`);
+          return [
+            {
+              id: EventId.make(`cursor-compact-run-${ordinal}`),
+              type: "run.created" as const,
+              threadId: parentId,
+              runId,
+              occurredAt: now,
+              payload: {
+                id: runId,
+                threadId: parentId,
+                ordinal,
+                providerInstanceId: instanceId,
+                modelSelection,
+                providerThreadId,
+                userMessageId: MessageId.make(`cursor-compact-message-${ordinal}`),
+                rootNodeId: null,
+                activeAttemptId: attemptId,
+                status: "completed" as const,
+                queuePosition: null,
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: CheckpointId.make(`cursor-compact-checkpoint-${ordinal}`),
+                contextHandoffId: null,
+              },
+            },
+            {
+              id: EventId.make(`cursor-compact-attempt-${ordinal}`),
+              type: "run-attempt.created" as const,
+              threadId: parentId,
+              runId,
+              occurredAt: now,
+              payload: {
+                id: attemptId,
+                runId,
+                attemptOrdinal: 1,
+                rootNodeId: NodeId.make(`cursor-compact-root-${ordinal}`),
+                providerInstanceId: instanceId,
+                providerThreadId,
+                providerTurnId,
+                reason: "initial" as const,
+                status: "completed" as const,
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+            {
+              id: EventId.make(`cursor-compact-turn-${ordinal}`),
+              type: "provider-turn.updated" as const,
+              threadId: parentId,
+              occurredAt: now,
+              payload: {
+                id: providerTurnId,
+                providerThreadId,
+                nodeId: NodeId.make(`cursor-compact-root-${ordinal}`),
+                runAttemptId: attemptId,
+                nativeTurnRef: {
+                  driver,
+                  nativeId: `sdk-run-${ordinal}`,
+                  strength: "strong" as const,
+                },
+                ordinal,
+                status: "completed" as const,
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+            {
+              id: EventId.make(`cursor-compact-item-${ordinal}`),
+              type: "turn-item.updated" as const,
+              threadId: parentId,
+              runId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make(`cursor-compact-item-${ordinal}`),
+                threadId: parentId,
+                runId,
+                nodeId: null,
+                providerThreadId,
+                providerTurnId,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: ordinal * 100,
+                status: "completed" as const,
+                title: null,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "user_message" as const,
+                createdBy: "user" as const,
+                creationSource: "web" as const,
+                inputIntent: "turn_start" as const,
+                messageId: MessageId.make(`cursor-compact-message-${ordinal}`),
+                text: `Prompt ${ordinal}`,
+                attachments: [],
+              },
+            },
+            {
+              id: EventId.make(`cursor-compact-message-${ordinal}`),
+              type: "message.updated" as const,
+              threadId: parentId,
+              occurredAt: now,
+              payload: {
+                id: MessageId.make(`cursor-compact-message-${ordinal}`),
+                threadId: parentId,
+                runId,
+                nodeId: null,
+                createdBy: "user" as const,
+                creationSource: "web" as const,
+                role: "user" as const,
+                text: `Prompt ${ordinal}`,
+                attachments: [],
+                streaming: false,
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+          ];
+        }),
+      ],
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("cursor-compact-fork"),
+      sourceThreadId: parentId,
+      targetThreadId: childId,
+      sourcePoint: { type: "latest_stable" },
+      compactUpTo: { messageId: MessageId.make("cursor-compact-message-2") },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* worker.drain();
+
+    assert.deepInclude(compacts[0], {
+      sourceAgentId: "agent-source",
+      runId: "sdk-run-2",
+      headRunId: "sdk-run-2",
+      seed: "cursor-compact-fork",
+    });
+    assert.deepInclude(
+      (yield* orchestrator.getThreadProjection(childId)).contextTransfers[0]?.compaction,
+      {
+        status: "completed",
+        nativeSessionId: "agent-compacted",
+        headMessageId: "sdk-run-2",
+        summary: "Earlier work",
+        tokensAfter: 1_000,
+      },
+    );
+
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("cursor-compact-send"),
+      threadId: childId,
+      messageId: MessageId.make("cursor-compact-send"),
+      text: "Continue",
+      attachments: [],
+      modelSelection,
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* worker.drain();
+    const child = yield* orchestrator.getThreadProjection(childId);
+    assert.include(opens, "agent-compacted");
+    assert.deepInclude(child.contextTransfers[0], { status: "consumed" });
+    assert.equal(child.providerThreads[0]?.nativeThreadRef?.nativeId, "agent-compacted");
+    assert.equal(child.providerThreads[0]?.forkedFrom?.providerThreadId, providerThreadId);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      ProviderReplayHarness.layerWithRegistry(
+        { name: "cursor-fork-compaction" },
+        CursorAdapterV2Testkit.layer(transcript, { runner, assertCompleteOnFinalize: false }),
+      ),
+    ),
+  );
+});

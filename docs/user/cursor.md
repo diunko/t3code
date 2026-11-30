@@ -65,6 +65,19 @@ Portable handoffs summarize eligible timeline items and can omit the end of long
 [Context in portable handoffs](./portable-handoffs.md) before using a fork for work whose exact
 instructions must carry forward.
 
+## Fork and compact
+
+**Fork and compact up to here** on one of your messages (web and desktop) works as it does for
+[Claude](./providers-claude.md): T3 Code opens a fork, Cursor summarizes everything before that
+message with the thread's own model, and the fork continues in a new Cursor agent that holds the
+summary followed by the message and everything after it, unchanged. The original thread and its
+Cursor agent are never changed. The summary and the fork's first turn each read their context
+without Cursor's prompt cache once; later turns cache normally.
+
+A thread can't be cut at the first message its Cursor agent received, such as the first message
+after a provider switch or in a plain fork, because Cursor has no saved state from just before it. When Cursor's stored conversation doesn't match the thread exactly, the fork reports why
+instead of guessing; continue with the full history in that case.
+
 Cursor task events include an `agentId`, but the local SDK does not register that identifier as a
 resumable agent: `Agent.resume()` returns `AgentNotFoundError`. The adapter therefore does not attach
 a provider thread to native task projections or advertise subagent thread IDs. A projected child is

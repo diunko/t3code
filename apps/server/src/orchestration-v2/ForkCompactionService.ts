@@ -140,6 +140,7 @@ const make = Effect.gen(function* () {
       );
     }
     const cutTurn = turnFor(before)!;
+    const keptTurn = turnFor(conversation[cutIndex]!);
     const sourceRun = source.runs.at(-1)!;
     const headTurn = turnFor({ level: source, run: sourceRun });
     const current = source.records.providerThreads.find(
@@ -160,7 +161,7 @@ const make = Effect.gen(function* () {
       const parent = parentId === undefined ? undefined : providerThreads.get(parentId);
       if (parent === undefined || providerThreadChain.length >= MAX_FORK_DEPTH) {
         return yield* refuse(
-          "Claude got the history before this message as a handoff, not as its own conversation, so it can't be cut there.",
+          "The agent got the history before this message as a handoff, not as its own conversation, so it can't be cut there.",
         );
       }
       providerThreadChain.push(parent);
@@ -182,6 +183,7 @@ const make = Effect.gen(function* () {
         requestId: input.requestId,
         providerThreadChain,
         cutTurn,
+        ...(keptTurn === undefined ? {} : { keptTurn }),
         headTurn,
         // Turn start sends this projection, so the transcript holds it verbatim.
         cutMessageText: projectComposerContextForProvider({

@@ -182,6 +182,28 @@ Usage below is `inputTokens` (which includes the cached tokens) and `cacheReadTo
 - Recall on the compacted agent: ZORBA, RUFUS and KIWI, all correct. The prompt strategy's summary
   was 8,097 characters.
 
+## 2026-11-30 · The library and the canary
+
+The library (04) in `packages/provider-cursor/src/server/compaction/`, its unit tests, and
+`scripts/compaction-canary.ts`.
+- **Fixtures without the network:** `Agent.create({ local: { cwd, store } })` with no model makes no
+  network call and needs no key. A hand-encoded root (field 1: message ids; field 5: empty token
+  details) stored as a blob and pointed at by `agents.update` decodes through `loadLatest`, which
+  hands back the state class; later states are clones saved with `saveCheckpoint`.
+- **`Agent.create` accepts `agentId`** and throws "Agent … already exists" for an existing one. The
+  library derives the compacted and head agent ids from the caller's seed.
+- **Deleting an agent** (`platform.deleteAgent`, `Agent.delete`) refuses while the agent's active run
+  isn't terminal, so the queued run `Agent.create` leaves must be cleared first.
+- **`paginateCheckpointBlobIds`** pages an in-memory id array for store implementers; it doesn't
+  list a store. The library pages `checkpoints.list` with the cursor inside `filter`.
+- **Canary run** (`claude-haiku-5-5`, `@cursor/sdk` 1.2.0, node 24): 26/26 checks passed. Source of 4
+  turns (turn 1 reads a 400-line `notes.txt`), cut at turn 3's prompt (message 8 of 12 on JSONL, 10 of
+  14 on SQLite). Passes: fixed summary (with the summary-only "1729"), `prompt`, and (JSONL only)
+  `native`. Each compacted agent resumed in a fresh process and recalled every planted fact (1729
+  only with the fixed summary); after two more turns `messageCountAtLastCompaction` stayed 3 and
+  `usedTokens` was about 11-12k against the source's 21k. The source's fingerprint was unchanged. The
+  kept part held 11 signed reasoning blocks from Haiku, all accepted.
+
 ## Related evidence from the Claude work
 
 `du-local/compaction/runs/2026-11-29-units-fork2-claude-default/summarized-session.jsonl`: 11

@@ -42,7 +42,8 @@
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit",
-    "test": "vp test run --config ../../vite.config.ts --dir ."
+    "test": "vp test run --config ../../vite.config.ts --dir .",
+    "compaction:canary": "node scripts/compaction-canary.ts"
   },
   "dependencies": {
     "@cursor/sdk": "1.2.0",

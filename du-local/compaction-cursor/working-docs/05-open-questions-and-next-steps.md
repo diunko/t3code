@@ -52,8 +52,9 @@ Update this as questions are answered. Move each result into 02 and its evidence
 
 ### Behavior
 
-10. **An Anthropic model:** compact and resume with a Claude model through Cursor, with signed
-    reasoning in the kept part. All probes so far used Composer.
+10. ~~An Anthropic model~~ **Answered (canary, 2026-11-30):** with `claude-haiku-5-5`, compacted
+    agents whose kept part holds 11 signed reasoning blocks resumed and recalled every fact, on
+    JSONL and SQLite, for fixed, prompt and native summaries.
 11. **Large size:** a kept part of about 100k tokens.
 12. **The IDE:** open the Cursor IDE and its Agents window with a compacted agent present, fingerprint
     the files before and after, and check that nothing lists, changes or deletes it. Repeat after
@@ -83,8 +84,8 @@ Update this as questions are answered. Move each result into 02 and its evidence
 
     This is a small change and can land before the Cursor work.
 3. **Q2 and Q3,** in the course of building the library.
-4. **The library** (04), with fixtures and unit tests.
-5. **The canary** (04), including Q10 (an Anthropic model).
+4. ~~The library~~ **Done** (04), with fixtures and unit tests.
+5. ~~The canary~~ **Done** (04), including Q10 (an Anthropic model).
 6. **Q12, the IDE check,** by hand.
 7. **Q11, the large-size check.**
 8. **T3 integration** on the shared Claude design.

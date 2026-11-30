@@ -7,8 +7,21 @@ Cursor's agent state format is private and changes with SDK releases. Two pieces
 
 ## The library
 
-**Working name:** `packages/cursor-agent-compaction`. It depends only on `@cursor/sdk` (the version
-T3 pins), and is testable without T3.
+**Built (2026-11-30)** as a self-contained module in
+`packages/provider-cursor/src/server/compaction/`: `format.ts` (format check, refusals),
+`compact.ts` (cut, head agent, build, verify, `compactAgent`), `summarizers.ts` (`promptSummarizer`,
+`nativeSummarizer`). Plain async functions over `@cursor/sdk` (the version T3 pins); no T3 imports
+beyond the package's SDK loader. Refusals are `CursorCompactionError` with a `reason`. Unit tests in
+`compact.test.ts`; canary in `packages/provider-cursor/scripts/compaction-canary.ts`.
+
+```ts
+compactAgent({ store, sourceAgentId, runId, seed, summarize }) // → { agentId, cut, reused }
+compactedAgentId(seed)                                          // agent-<uuid>, deterministic
+inspectAgent(store, platform, agentId)                          // format check
+resolveCutByRun(store, inspected, runId)                        // cut index
+promptSummarizer(promptText, resumeOptions) / nativeSummarizer(resumeOptions)
+fingerprintAgent(store, agentId)
+```
 
 **It works through the SDK's public interfaces only:**
 - `LocalAgentStore`: `agents`, `checkpoints`;
@@ -24,11 +37,10 @@ loaded state object (typed `unknown`), so the library checks it.
   - the state object has the known fields with the expected types (`rootPromptMessagesJson` an
     array of 32-byte ids, `turns`, `messageCountAtLastCompaction`, `tokenDetails`, …);
   - every message blob read parses as the known JSON shape (02), and `sha256(data) == id`.
-- **List prompts:** for each user prompt, its index, `<user_query>` text and `requestId`.
-- **Find a cut** for a given prompt. Refuse unless:
-  - the match is unique and exact;
-  - it's on a clean turn boundary (every `tool-call` before it answered before it);
-  - it's after `messageCountAtLastCompaction`.
+- **Find the cut by run** (01 "The cut point"): the run's start checkpoint gives the index; the
+  run's `requestId` must be on the prompt there and `latest[2..cut)` must equal `start[2..cut)`.
+  Refuse with no start checkpoint, on either check failing, or when the cut is inside an earlier
+  summary. (No prompt listing or text matching: T3 knows the run id.)
 - **Build a head agent:** a temporary copy of the source holding only the messages before the cut.
 - **Summarize through a strategy** (01 "The summary"). The library takes a
   `summarize(head) => Promise<string>` callback, or a strategy descriptor:
@@ -51,22 +63,26 @@ loaded state object (typed `unknown`), so the library checks it.
 - **Never modify the source agent.** Its document and checkpoint fingerprints are compared before
   and after.
 
-**Gaps to close while building:**
-1. **The default store kind** T3 actually uses (05 Q1). The library must work on that store (likely
-   SQLite) as well as JSONL.
-2. **Summary metadata.** Native summarizing also sets `summary` and `summaryArchives`. Decide
-   whether a compacted agent needs them (05 Q3).
-3. **Creating an empty agent.** `Agent.create` records a queued run, and closing the agent without a
-   send leaves it marked busy (`activeRunId` set), so the next send fails with "already has active
-   run" (03, probe 4). Either create through the store's `createAgent`, or clear the marker with
-   `agents.update` right after creating.
-3a. **Paging blob ids:** `checkpoints.list({ filter: { agentIds, cursor, limit } })`. The cursor goes
-   *inside* the filter; outside it, it's silently ignored and the first page repeats forever. Use
-   the SDK's helpers (`paginateCheckpointBlobIds`), and guard against a repeated page.
-4. **Agent document fields:** `name`, `sdkMetadata` (including `blobEncryptionKey`) and timestamps,
-   copied or set deliberately.
-5. **Blob copying cost** for large agents: copy only blobs reachable from the kept state, or all of
-   them? Measure first.
+**Gaps closed while building:**
+1. **Store kind:** works on SQLite (T3's default) and JSONL; both are unit-tested and canaried.
+2. **`summary` and `summaryArchives`:** copied from the source state unchanged (clone), as the
+   probes did. Still open whether anything needs them set for the new summary (05 Q3).
+3. **Creating an empty agent:** `Agent.create({ agentId, local: { cwd, store } })` with no model runs
+   offline (no key, no network). It still records a queued run; the library deletes that run row and
+   clears `activeRunId`/`status`. Without that, `deleteAgent` also refuses ("active run … is not
+   terminal").
+3a. **Paging blob ids:** `paginateCheckpointBlobIds` is a helper for store *implementers* (it pages an
+   in-memory array), not for callers. The library pages `checkpoints.list({ filter: { agentIds,
+   cursor } })` itself and refuses a listing that repeats an item or a cursor.
+4. **Agent document fields:** `Agent.create` sets a fresh `blobEncryptionKey`; `name` is copied from
+   the source; `initialMode` is not set (sends pass their own mode).
+5. **Blob copying:** all of the source's blobs are copied (and each re-hashed); not measured on a
+   large agent yet (05 Q11).
+
+**Retry safety:** the new agent's id is derived from the caller's seed (`Agent.create` accepts an
+`agentId` and refuses an existing one). A retry that finds a verified agent under that id returns it
+without summarizing; an unverified one is deleted and rebuilt. The head agent's id is derived from
+the seed too, so a crashed run's head is deleted on the next attempt.
 
 ## Tests
 
@@ -77,7 +93,8 @@ loaded state object (typed `unknown`), so the library checks it.
 
 ## The canary
 
-A script, never run in CI, with one command (for example `vp run cursor:canary`).
+A script, never run in CI or by `vp test`: `vp run compaction:canary` in `packages/provider-cursor`
+(`CURSOR_CANARY_MODEL` overrides the model, `CURSOR_CANARY_KEEP=1` keeps the temp dirs).
 
 **Steps:**
 1. **Environment:** SDK credentials (`~/.cursor/sdk/auth.json` or `CURSOR_API_KEY`); report the SDK
@@ -102,6 +119,6 @@ A script, never run in CI, with one command (for example `vp run cursor:canary`)
 
 ## In T3
 
-The Cursor adapter implements the compaction method from the Claude design using the library (list
-prompts, find the cut, summarize, build, verify), and its first send resumes the prepared agent.
-The rest of the T3 side is shared with the Claude implementation.
+The Cursor adapter implements the compaction method from the Claude design using the library
+(`compactAgent` with the turn's run id and a seed from the fork), and its first send resumes the
+prepared agent. The rest of the T3 side is shared with the Claude implementation.

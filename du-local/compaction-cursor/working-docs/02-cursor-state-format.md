@@ -53,8 +53,16 @@ named fields, typed `unknown` in the public API. The class has `clone()` and `to
 | `conversationStartedTimestampMs`, `conversationStartedTimeZone` | `#26`, `#27` | |
 | `summary` | | Ref to a summary node, set by native summarizing |
 | `summaryArchives` | | Refs to archived pre-summary state, set by native summarizing |
-| `messageCountAtLastCompaction` | `#37` | Number of leading messages that end with the summary (`3`); stays fixed as the conversation continues |
+| `messageCountAtLastCompaction` | `#37` | Number of leading messages that end with the summary (`3`); stays fixed as the conversation continues. `undefined` on an agent never compacted |
 | `readPaths`, `fileStates`, `fileStatesV2`, `plans`, `todos`, `pendingToolCalls`, `subagent*`, … | | Other agent state, copied unchanged |
+
+- **`loadLatest` returns `null`** for an agent with no checkpoint yet (a fresh `Agent.create`).
+- **The root's own id** is `sha256(toBinary())`, as for every blob; `saveCheckpoint` returns it as
+  `{ blobId: <hex>, storeKind: "local-agent-store" }`.
+- **Other root fields** in 1.2.0: `todos`, `pendingToolCalls`, `previousWorkspaceUris`, `fileStates`,
+  `fileStatesV2`, `summaryArchives`, `turnTimings`, `subagentStates`, `selfSummaryCount`,
+  `readPaths`, `plans`, `trackedGitRepoBranches`, `communicateUpdateHistory`, `subagentThreads`,
+  `recentUserMessageIds`, `mentionedAgentIds`, `durableSkillBlocks`, `voiceCall*`, and more.
 
 `getFullConversation(agentId)` returns a related view (`rootPromptMessagesJson`, `turns`,
 `summaryArchives`, …).

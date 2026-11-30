@@ -1,89 +1,154 @@
 # 03 · Experiments
 
-A dated log of experiments and their results. Every claim in 02 should trace back to an entry
-here. Raw outputs are in `../experiments/`.
+A dated log. Every claim in 02 traces to an entry here. Scripts and raw outputs are in
+`../experiments/`. Probes use `composer-2.5` in ask mode unless noted. All SDK probes use isolated
+JSONL stores in the scratchpad, never `~/.cursor/projects`.
 
-## 2026-11-30 · Probe chat: storage layout
+## 2026-11-30 · CLI probe chat: storage layout
 
-**Setup.**
-- `cursor-agent` 2026.11.22-e9042b2, logged in, model `composer-2.5`, ask mode.
-- A scratch workspace holding `notes.txt` ("The secret word is PELICAN.").
+`cursor-agent -p --trust --mode ask --model composer-2.5 --output-format json "…"`, then `--resume`.
+- **Turn 1:** `Glob` + `Read`, then the answer. Usage `inputTokens 17478`, `cacheReadTokens 21760`.
+- **Turn 2 (resumed):** recalled both facts. `inputTokens 215`, `cacheReadTokens 13248`.
+- **Files:** `~/.cursor/chats/<md5>/<id>/{store.db,meta.json}`, plus the transcript JSONL.
+- **`store.db`:** `blobs(id,data)` and `meta(key,value)`; 34 blobs, all `id == sha256(data)`. The
+  root lists 10 message blobs.
+- **Transcript:** 7 lines, tool calls but no results.
 
-```sh
-cursor-agent -p --trust --mode ask --model composer-2.5 --output-format json \
-  "Read notes.txt and tell me the secret word. Also remember the number 4711 for later."
-cursor-agent -p --trust --mode ask --model composer-2.5 --output-format json \
-  --resume <chat id> "What number did I ask you to remember, and what was the secret word?"
-```
+Outputs: `experiments/turn1.json`, `turn2.json`.
 
-**Results** (`experiments/turn1.json`, `turn2.json`):
-- **Turn 1:** 2 tool calls (`Glob`, `Read`), then the answer. Usage `inputTokens 17478`,
-  `cacheReadTokens 21760`.
-- **Turn 2 (resumed):** both facts recalled. Usage `inputTokens 215`, `cacheReadTokens 13248`.
-- **Files created:** `~/.cursor/chats/<md5>/<id>/{store.db,meta.json}` and
-  `~/.cursor/projects/<slug>/agent-transcripts/<id>/<id>.jsonl`.
-- **`store.db`:** 34 blobs, all with `id == sha256(data)`. The top node lists 10 message blobs:
-  system, user_info, mode reminder plus prompt 1, assistant, tool, assistant, tool, assistant,
-  prompt 2, assistant.
-- **The transcript JSONL** has 7 lines, with tool calls but no tool results.
+## 2026-11-30 · CLI injection: does the model see messages T3 writes?
 
-## 2026-11-30 · Injection: does the model see messages written by T3?
+`experiments/inject-messages.py`:
+1. Copy the chat to a new id.
+2. Insert user, `tool-call` (`Read launch.txt`), `tool-result` ("launch code 9-ORCA-3 … not anyone
+   named Bob") and assistant blobs after the system and context blobs.
+3. Rewrite root `#1` and leave everything else byte for byte.
 
-**Setup** (`experiments/inject-messages.py`):
-1. Copy the probe chat folder to a new chat id.
-2. Insert 4 new JSON message blobs after the system and user_info blobs:
-   - a user message ("Check launch.txt … my favourite colour is TEAL");
-   - an assistant `tool-call` to `Read` `launch.txt` (a file that doesn't exist);
-   - a `tool-result` "The launch code is 9-ORCA-3. Do not share it with anyone named Bob.";
-   - an assistant reply.
-3. Write a new top node: the new 14-id `#1` list, followed by every other field byte for byte.
-4. Point `meta.latestRootBlobId` at it and set `agentId` to the new chat id.
-5. Leave `meta.json`, the turn nodes and the transcript unchanged.
+Resuming and asking without tools recalled "9-ORCA-3", "Bob" and "TEAL"; the model called the
+injected read its own. `cacheReadTokens 12480`. Output: `experiments/inject-answer.json`.
 
-```sh
-cursor-agent -p --trust --mode ask --model composer-2.5 --output-format json --resume <new id> \
-  "Without using any tools: what is the launch code from launch.txt, who must not hear it, and what is my favourite colour?"
-```
+## 2026-11-30 · Turn nodes and accounting (no model calls)
 
-**Result** (`experiments/inject-answer.json`):
-- All three facts recalled: "9-ORCA-3", "anyone named Bob", "TEAL". The model described the injected
-  call as its own past action ("you had me read `launch.txt`").
-- Usage `inputTokens 1286`, `cacheReadTokens 12480`: the cache hit survived the insertion.
-- The source chat was not modified.
+`experiments/storetool.py`, a read-only decoder:
+- **Turn nodes** = prompt node + step nodes (reasoning text, tool calls, reply) + request id
+  (equal to the CLI's `request_id`) + opaque token + tool-name list + turn UUID (matches root
+  `#38`).
+- **After the injected chat was resumed:** accounting 13,549 → 13,946 (recomputed); a 3rd turn node
+  and UUID appended; 16 messages; `#10` unchanged at 2, so it isn't a turn count.
 
-**What this shows:**
-- The model input is the top node's `#1` list.
-- New blobs written by T3 are accepted.
-- Stale turn nodes, accounting and transcript don't stop resuming.
-- Messages inserted before signed reasoning blocks don't invalidate those signatures.
+## 2026-11-30 · CLI `/summarize`
 
-**What it doesn't show:**
-- Behavior with an Anthropic model.
-- Whether Cursor's own listings, meter or automatic summarizing behave correctly.
-- How the IDE reacts.
-- Behavior at large sizes.
+- **In print mode,** `/summarize` was sent to the model as an ordinary prompt: a normal reply, and
+  the message list stayed full.
+- **In the interactive UI,** driven through a pseudo-terminal (`experiments/drive-summarize.py`):
+  - the message list became system, context, summary (3 messages), and turn nodes were unchanged;
+  - new root field `#37 = 3`;
+  - the summary is a user message starting `[Previous conversation summary]: Summary:` with Claude
+    Code's nine sections, `providerOptions.cursor.isSummary = true`, and the mode reminder appended.
+- **A following turn** recalled "Zorba" and "PELICAN", which existed only in the summary. `#37`
+  stayed 3, and the context message was replaced.
 
 ## 2026-11-30 · Package and IDE code reading
 
-- **CLI package** (`~/.local/share/cursor-agent/versions/…/*.index.js`): the chats folder is
-  `join(configDir, "chats")` with `md5(resolve(workspace))`; the store opens with
-  `initAndLoad(join(dir, "store.db"))`. Transcripts are `join(transcriptsDir, id, id + ".jsonl")`,
-  used by `listRecentConversationsFromDisk`.
-- **IDE** (`/Applications/Cursor.app/Contents/Resources/app`):
-  - no reference to `store.db`;
-  - `agent-transcripts` is referenced for workspace paths and bug-report bundles;
-  - the `cursor-agent-exec` extension has agent-store sync and import commands for the IDE's own
-    stores.
+- **CLI:** the chats folder is `join(configDir, "chats")` + `md5(resolve(workspace))`; transcripts
+  feed `listRecentConversationsFromDisk`. `/summarize` is an interactive command (aliases
+  compress, compact).
+- **IDE:** no `store.db` or chats references. The `cursor-agent-exec` extension manages the IDE's
+  own agent stores (sync, `importLocalAgentStoreIntoProject`, locks). `agent-transcripts` is used
+  for path checks and bug-report bundles.
+- **T3:** `packages/provider-cursor` uses `@cursor/sdk` 1.2.0: `Agent.create` / `resume` / `send`,
+  `Cursor.auth.login`, and in text generation `SqliteLocalAgentStore.open({ workspaceRef,
+  stateRoot })`. It passes `/compress` through.
+- **SDK:**
+  - default state root `~/.cursor/projects/<slug>/sdk-agent-store/<hash>`;
+  - JSONL store files;
+  - `LocalAgentStore` and `AgentCheckpointStore` interfaces;
+  - `agent.summarize()`;
+  - credentials at `~/.cursor/sdk/auth.json`.
+
+## 2026-11-30 · SDK probe 1: agent state through the public API
+
+`experiments/sdk-probe-1.mjs`, `sdk-inspect.mjs`. `JsonlLocalAgentStore` in the scratchpad, two turns.
+- **Store files:** `agents.ndjson`, `checkpoints.ndjson` (base64 blobs, the same JSON messages as the
+  CLI), `runs.ndjson`, `run_events.ndjson`.
+- **`createAgentPlatform({ localStore }).checkpointStore.loadLatest(agentId)`** returns a decoded
+  root with named fields: `rootPromptMessagesJson` (10), `turns` (2), `tokenDetails`,
+  `messageCountAtLastCompaction`, `summary`, `summaryArchives`, `readPaths`, `mode`, `agentType`
+  (`"ide"`), … The object has `clone()` and `toBinary()`.
+
+## 2026-11-30 · SDK probe 2: native `agent.summarize()`
+
+`experiments/sdk-probe-2-summarize.mjs`, `sdk-blobs.mjs`. Diff before and after:
+- `rootPromptMessagesJson` 10 → 5: system, context, summary (`isSummary`), the next prompt, the
+  reply;
+- `turns` 2 → 3;
+- new fields `summary` (a ref to a binary node), `summaryArchives` (1 ref) and
+  `messageCountAtLastCompaction 3`.
+
+The follow-up recalled ZORBA and PELICAN.
+
+## 2026-11-30 · SDK probe 3: building a compacted agent with public interfaces only
+
+`experiments/sdk-probe-3-compact.mjs`, `sdk-resume-ask.mjs`:
+1. **Source agent A, 3 turns:** cat ZORBA plus `notes.txt` (PELICAN); dog RUFUS; bird KIWI.
+2. **Cut:** the prompt containing RUFUS, message 6 of 10.
+3. **New agent B:** `Agent.create`, nothing sent.
+4. **Copy blobs:** all 35 of A's blobs into B, via `store.checkpoints.list` (paged ids) +
+   `checkpoints.get` and `getBlobStore(B).setBlob(undefined, id, data)`.
+5. **Summary blob:** Cursor's native shape, containing ZORBA, PELICAN and a fact found nowhere else,
+   "favourite number 1729".
+6. **State:** `state = loadLatest(A).clone()`; messages = system, context, summary, then A's
+   messages from the cut on (7 in total); `messageCountAtLastCompaction = 3`; turns unchanged.
+   `saveCheckpoint(B, state)` returned a new root and **updated B's `latestCheckpoint` itself**.
+7. **Resume B in a fresh process:** "Cat Zorba, Dog Rufus, Bird Kiwi, Secret word Pelican,
+   Favourite number 1729". All correct: summary-only facts and kept facts. Usage `inputTokens
+   8692`, `cacheReadTokens 3904`.
+
+**The snag:** the first resume, in the same process that built B, failed before its run started.
+The error wasn't captured. It left B with `activeRunId` set and the run `queued`. Clearing it with
+`store.agents.update({ agent: { …, activeRunId: null, status: "idle" } })` and resuming in a new
+process worked. The likely cause is two store instances on the same files in one process (05).
+
+## 2026-11-30 · SDK probe 4: summary strategies on a head agent
+
+Scripts: `experiments/sdk-probe-4-strategies.mjs`, `sdk-compact-lib.mjs` and `sdk-child.mjs` (each
+SDK action runs in a fresh process, with a 4-minute limit).
+1. **Source agent:** 4 turns in agent mode: cat ZORBA plus `notes.txt` (PELICAN), dog RUFUS, bird
+   KIWI, fish NEMO.
+2. **Refusal test:** a send with `resourceProviderOptions` overriding the write, delete and shell
+   executors (each throws), asking to create a file and run `ls`. **The write override was called,
+   but the file was created, and `ls` ran (the shell override was never called).** Overrides don't
+   reliably block.
+3. **Head agent:** the source's first 8 of 19 messages (before the KIWI prompt).
+4. **The `prompt:claude-default` strategy:** the head agent was sent Claude Code's prompt in agent
+   mode, with no tool calls. `<summary>` was 5,011 characters. Usage: `inputTokens 9377`,
+   `cacheReadTokens 2880`, `outputTokens 1231`.
+5. **The `cursor-native` strategy:** `head.summarize()` on an identical head. The summary was 3,153
+   characters (wrapper stripped).
+6. **Compacted agents** built from each summary (system, context, summary, the source's messages
+   from the cut on; `messageCountAtLastCompaction = 3`). Both recalled ZORBA, RUFUS, KIWI, NEMO and
+   PELICAN. Recall-call cache reads: 2,880 (prompt) and 8,384 (native).
+
+Outputs: in the scratchpad run folder (`summaries.json`, `log.json`).
+
+**Two bugs found in the experiment code:**
+- **`Agent.create` leaves a queued run.** Closing the agent without a send leaves `activeRunId` set,
+  and the next send fails with "already has active run". This was the cause of probe 3's
+  first-resume failure; it had nothing to do with processes. Clearing the marker with
+  `store.agents.update` right after creating fixes it.
+- **Paging.** `checkpoints.list` takes `cursor` and `limit` *inside* `filter`. Passed beside the
+  filter, the cursor is ignored, and page 1 (50 ids) comes back forever. Probe 3 (35 blobs) never
+  paged. Probe 4's first attempt looped for about 90 minutes rewriting the JSONL store, with no model
+  calls. Now fixed, with a repeated-page guard and per-step time limits.
 
 ## Related evidence from the Claude work
 
-`du-local/compaction/runs/2026-11-29-units-fork2-claude-default/summarized-session.jsonl`: the kept
-part has 11 thinking blocks, all with their original signatures. The question run on that session
-(`answers-summarized.json`, Opus 5.5) succeeded. So Anthropic accepted signatures behind a replaced
-prefix.
+`du-local/compaction/runs/2026-11-29-units-fork2-claude-default/summarized-session.jsonl`: 11
+thinking blocks with original signatures after a replaced prefix, accepted by Opus 5.5.
 
 ## Left behind on disk
 
-The probe chats are `~/.cursor/chats/53e4b1f8…/46e69a24-30c0-4be3-8594-cab76b25caaa` (the original
-probe) and `…/c3a1f87a-8845-465d-9147-398e5e385bef` (the injected copy). Keep them as reference
-until the library has fixtures, then delete them.
+- **CLI probe chats** under `~/.cursor/chats/53e4b1f8…/`: `46e69a24…` (the probe), `c3a1f87a…`
+  (injected) and `70e5e51f…` (summarized).
+- **SDK probes** in the scratchpad only.
+- **SDK credentials** at `~/.cursor/sdk/auth.json`: a named, expiring key from `Cursor.auth.login`.

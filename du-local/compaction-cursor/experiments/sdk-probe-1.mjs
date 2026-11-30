@@ -1,0 +1,16 @@
+import { sdk, MODEL, workspace, send } from "./sdk-common.mjs";
+import { readdirSync, readFileSync } from "node:fs";
+const root = process.argv[2];
+const cwd = workspace(`${root}/ws`);
+const store = new sdk.JsonlLocalAgentStore(`${root}/state`);
+const agent = await sdk.Agent.create({ mode: "ask", model: MODEL, local: { cwd, store, settingSources: [], autoReview: false } });
+console.log("agentId", agent.agentId);
+console.log("turn1", await send(agent, "Read notes.txt and tell me the secret word. Also remember: my cat is called ZORBA."));
+console.log("turn2", await send(agent, "Without tools: what is my cat called?"));
+await agent[Symbol.asyncDispose]();
+for (const f of readdirSync(`${root}/state`)) console.log("file", f, readFileSync(`${root}/state/${f}`, "utf8").split("\n").filter(Boolean).length, "lines");
+const platform = await sdk.createAgentPlatform({ localStore: store, workspaceRef: cwd });
+const state = await platform.checkpointStore.loadLatest(agent.agentId);
+console.log("state type:", state?.constructor?.name, "keys:", Object.keys(state ?? {}));
+const full = await platform.checkpointStore.getFullConversation(agent.agentId);
+console.log("full type:", full?.constructor?.name, "keys:", Object.keys(full ?? {}));

@@ -1,86 +1,90 @@
 # 05 · Open questions and next steps
 
-Update this as questions are answered. Move an answered question's result into 02 and its evidence
-into 03, then strike it here or replace it with what it led to.
+Update this as questions are answered. Move each result into 02 and its evidence into 03.
+
+## Answered (2026-11-30)
+
+- **Turn nodes:** display history only. They're kept as-is, as native summarizing does.
+- **Context accounting:** recomputed every turn.
+- **Cursor's summary format:** `[Previous conversation summary]: Summary:` + nine sections,
+  `isSummary`, `messageCountAtLastCompaction = 3`.
+- **Does T3 use the CLI's storage?** No. T3 uses `@cursor/sdk` and its local agent store. Same
+  format, different place.
+- **Can a compacted agent be built without private formats?** Yes, through the SDK's public store and
+  checkpoint interfaces (03, SDK probe 3).
+- **Sign-in from T3:** it already exists. Settings → Providers → Cursor uses `Cursor.auth.login`,
+  with the key in T3's secret store.
 
 ## Open questions
 
-### Format
+### Format and SDK
 
-1. **Turn nodes (`#8`).** What's their layout? Do they list message ids, step nodes, or prompt and
-   reply text? Does anything break (`--resume`, the listing, Cursor's own rewind) when they don't
-   match the `#1` list?
-2. **Context accounting (`#5`).** Does Cursor recompute it on the next turn, or trust the stored
-   value? Does it decide when Cursor summarizes on its own?
-3. **Cursor's own summaries.** How is a Cursor-generated summary stored? There's a
-   `summarized_conversation` accounting category. Is there a command that triggers it (for example
-   a slash command in the interactive CLI), or does it only happen when the context fills?
-4. **`blobEncryptionKey`.** What is it for? Is any CLI chat ever uploaded (cloud sync, sharing,
-   handing off to cloud agents)? Does a copied or regenerated key matter?
-5. **Unknown top-node fields:** `#10`, `#38` (two UUIDs), `#39`, `#46`.
-6. **Locking.** How does `cursor-agent` guard a chat against concurrent writers? Is there a
-   lock file, a SQLite lock, or a process-level claim?
+1. **The default store kind:** which `LocalAgentStore` the SDK uses when T3 passes none (the
+   `sdk-agent-store/<hash>` folder). SQLite or JSONL? Check after one real T3 Cursor turn.
+2. ~~The same-process resume failure~~ **Answered:** `Agent.create` leaves a queued run, and the
+   agent stays busy until something is sent (03, probe 4).
+3. **`summary` and `summaryArchives`.** What do these nodes hold? Does anything (resume, a later
+   native summarize, the SDK's conversation views) need them set on a compacted agent?
+4. **Summarizing on a head agent. Answered (probe 4):** both strategies work. `prompt:claude-default`
+   in agent mode gave a clean `<summary>` (5,011 characters) with no tool calls; `cursor-native`
+   gave 3,153 characters. Compacted agents from both recalled all planted facts. `summarize()`
+   takes no options in 1.2.0. Refusing executors don't block reliably, and no guard is used
+   (decision: tool use during the summary call is acceptable).
+4a. **Prompt cache for the summary call.** Probe 4's head agent (about 12k tokens) read only 2,880
+    tokens from cache, about the system prompt. Does a new agent ever reuse the source's cached
+    prefix? Measure on a larger head (about 50k tokens), comparing the prompt strategy with native.
+5. **`blobEncryptionKey`** in `sdkMetadata`: what is it for (cloud sync?), and what should a new
+   agent's be?
+6. **Concurrency:** what does the SDK do if two processes (T3 and the library, or two T3 servers)
+   open the same store? T3 must stop the source's live agent before reading, as the Claude design
+   does.
 
 ### T3 integration
 
-7. **Do T3's Cursor sessions use the same storage?** T3 runs `cursor-agent` through ACP. Confirm that
-   ACP sessions land in `~/.cursor/chats/…` with the same format, and how T3 records the chat id.
-8. **Mapping T3 messages to Cursor's list.** What does T3 store for a Cursor turn (prompt text,
-   native ids)? Does the `user_query` text equal T3's message text, or does T3 add context the way
-   it does for Claude (attachments, quotes)?
-9. **Attaching the prepared chat.** Does ACP `session/load` (or `session/resume`) of a library-built
-   chat work through T3's adapter as well as `--resume` does in the CLI?
-10. **The summary call through ACP.** Plan or ask mode plus refused permissions: does that reliably
-    prevent tool use? What does a large first prompt cost?
+7. **Mapping T3 to Cursor prompts:** what T3 records for a Cursor turn (`requestId`?), and whether
+   `<user_query>` equals T3's message text or carries the context T3 adds.
+8. **Resume through T3's adapter:** T3 opens agents with its own options (MCP servers, mode, sandbox,
+   setting sources). Confirm a library-built agent resumes through `runner.open` with `agentId`.
+9. **Where T3 keeps the agent id** for a Cursor provider thread, and how the fork's first send
+   adopts the prepared one (like `attachPreparedFork` for Claude).
 
 ### Behavior
 
-11. **An Anthropic model** on an injected or compacted chat, with signed reasoning in the kept part.
-    The probe used Composer.
-12. **Large size:** a kept part of about 100k tokens. Is all of it received, what does Cursor report,
-    and does Cursor summarize on its own right away?
-13. **The IDE.** With a compacted chat on disk, open the Cursor IDE and its Agents window. Does
-    anything list, load, change or delete it? Fingerprint the files before and after. Repeat after
-    major Cursor updates.
+10. **An Anthropic model:** compact and resume with a Claude model through Cursor, with signed
+    reasoning in the kept part. All probes so far used Composer.
+11. **Large size:** a kept part of about 100k tokens.
+12. **The IDE:** open the Cursor IDE and its Agents window with a compacted agent present, fingerprint
+    the files before and after, and check that nothing lists, changes or deletes it. Repeat after
+    major updates.
 
 ## Follow-up ideas (not now)
 
-- **Model switch:** resume a compacted chat with a different model family. Cursor already handles
-  this for normal chats; check that it does the same for ours, or drop `reasoning` parts from kept
-  messages.
-- **Text-replay fallback:** a fresh session whose first prompt is the summary plus a full XML-style
-  record of the kept part, then the user's message:
-
-  ```
-  <prior_conversation>
-  Record of earlier work in this conversation. Tool calls shown here already ran.
-  <summary>…</summary>
-  <turn n="14" role="user">…</turn>
-  <turn n="14" role="assistant">
-    <text>…</text>
-    <tool_call id="…" name="Read">{"path":"…"}</tool_call>
-    <tool_result id="…" status="ok">…full result…</tool_result>
-  </turn>
-  </prior_conversation>
-
-  User message:
-  …
-  ```
-
-  Use it when the store format check fails.
-- **The evaluation bench** (`du-local/compaction/working-docs/03-evaluating-summaries.md`) applied to
-  Cursor: same method, with Cursor as both the summarizer and the answering party.
+- **Model switch:** resume a compacted agent with a different model family. Either Cursor handles
+  foreign reasoning blocks itself, or the library drops `reasoning` parts from kept messages.
+- **Text-replay fallback:** if the format check ever fails, a fresh agent whose first prompt is the
+  summary plus a full XML-style record of the kept part (format in `_archived/05`).
+- **The evaluation bench** applied to Cursor (`du-local/compaction/working-docs/03`).
+- **Compacting CLI chats** (`~/.cursor/chats`): the same format, but outside T3's scope.
 
 ## Next steps
 
-1. **Answer format questions 1–3** with probe chats: decode the turn nodes, watch the accounting
-   across a resume, and trigger or find a Cursor summary.
-2. **Answer question 7** (T3's ACP sessions and storage) by reading `packages/provider-cursor` and
-   checking a T3-created Cursor chat on disk.
-3. **Build the library** (04) with fixtures and unit tests, including format refusals.
-4. **Build the canary** (04) and run it, including the Anthropic-model case (question 11).
-5. **The IDE check** (question 13), done by hand.
-6. **The large-size check** (question 12).
-7. **T3 integration** on top of the Claude design's shared pieces.
+1. **Q1 and Q8:** one real Cursor turn through T3 on the dev server, then inspect the store kind and
+   T3's records. Cheap; it needs the dev server and a Cursor thread.
+2. **Q4:** both strategies on a head agent, with cache measurements.
+2a. **Summary strategies in T3,** including the Claude backport:
+    - add `packages/shared/src/compaction/` (`summaryStrategies.ts`, `prompts/claude-default.ts`,
+      `DEFAULT_SUMMARY_STRATEGY_ID`);
+    - move `CLAUDE_FORK_COMPACTION_PROMPT` there;
+    - pass the resolved strategy to the Claude adapter's compaction method;
+    - record the strategy id on the transfer's `compaction` state;
+    - the Claude adapter declares `prompt` support.
 
-Update 01 to 05 after each step.
+    This is a small change and can land before the Cursor work.
+3. **Q2 and Q3,** in the course of building the library.
+4. **The library** (04), with fixtures and unit tests.
+5. **The canary** (04), including Q10 (an Anthropic model).
+6. **Q12, the IDE check,** by hand.
+7. **Q11, the large-size check.**
+8. **T3 integration** on the shared Claude design.
+
+Update 01–05 after each step.

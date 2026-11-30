@@ -1,101 +1,145 @@
 # 01 · Compacting Cursor threads: goal and approach
 
-This is a living set of documents. It records what we know, what we've tested and what's open,
-and is updated as research and implementation proceed.
-- [02](./02-cursor-agent-storage.md): Cursor's on-disk chat format.
-- [03](./03-experiments.md): the experiments behind each claim.
-- [04](./04-library-and-canary.md): the planned library and end-to-end test.
+A living set of documents, updated as research and implementation proceed. The earlier set, written
+before we knew T3 uses the Cursor SDK, is in [`_archived/`](./_archived/).
+- [02](./02-cursor-state-format.md): the state format.
+- [03](./03-experiments.md): the experiment log.
+- [04](./04-library-and-canary.md): the library and the canary.
 - [05](./05-open-questions-and-next-steps.md): open questions and next steps.
 
-The Claude version of this feature is designed and built; see `du-local/compaction/working-docs/`.
-Read its 02 for the T3-side design (fork, background compaction, marker, fail-closed cut point),
-which this work reuses unchanged.
+The Claude version of this feature is designed and built (`du-local/compaction/working-docs/`).
+Its 02 is the T3-side design (fork, background compaction, marker, fail-closed cut point), and this
+work reuses it unchanged.
 
 ## Goal
 
-**"Fork and compact up to here"** for T3 threads that run on the **Cursor** provider: replace
-everything before a chosen user message with a written summary, and keep that message and
-everything after it exactly as it was, in a new fork. The source thread and its Cursor chat are
-never modified.
+**"Fork and compact up to here"** for T3 threads on the **Cursor** provider: everything before a
+chosen user message is replaced by a summary, and that message and everything after it are kept
+exactly as they were, in a new fork. The source thread and its Cursor agent are never modified.
 
 ## Constraints
 
-- **Full fidelity after the cut.** Nothing in the kept part is shortened, summarized or turned into
-  text. Tool calls and tool results stay as real messages. The only lossy part is the summary
-  itself.
-- **Anthropic models only, for now.** Threads use Claude models through Cursor. Resuming a compacted
-  chat with a different model family is a later follow-up (05).
-- **Fail-closed.** Every step that depends on Cursor's private format checks that the format is
-  the one we know, and refuses otherwise. A refusal is acceptable; a wrong or corrupt chat isn't.
-- **Only new chats are written.** Existing Cursor chats (CLI or IDE) are never edited.
-- **Same vendor and billing.** The summary is written by the thread's own provider and model. Work
-  code never goes to another provider.
+- **Full fidelity after the cut.** Kept messages are reused as they are, tool calls and results
+  included. Only the summary is lossy.
+- **Anthropic models only, for now.** Switching model families on a compacted agent is a follow-up
+  (05).
+- **Fail-closed.** Anything that depends on Cursor's private format is checked first, and anything
+  unfamiliar is refused.
+- **Only new agents are written.** Existing agents are only read.
+- **Same vendor and billing.** The summary is written through Cursor, with the thread's own model.
 
-## Why Cursor needs a different mechanism from Claude
+## How T3 talks to Cursor
 
-| | Claude | Cursor |
-|---|---|---|
-| How T3 talks to it | Claude Agent SDK | `cursor-agent` through ACP (Agent Client Protocol) |
-| Official way to seed a conversation | None, but the SDK can read, fork and resume session files, which are JSONL | **None.** ACP has `session/new`, `load`, `resume`, `fork`, `prompt` and so on, but nothing imports history. `load` and `resume` only reopen Cursor's own chats. |
-| On-disk chat state | JSONL session file, one entry per line, `parentUuid` chain | SQLite `store.db`: content-addressed blobs (JSON messages plus binary nodes); see 02 |
-| What T3 writes | A new session file: summary + copied entries with new IDs | A new chat store: summary blob + a new top node listing the **same** kept message blobs, with no copying or new IDs |
+T3's Cursor provider (`packages/provider-cursor`) uses the official **`@cursor/sdk`** (1.2.0), not
+ACP and not the `cursor-agent` CLI:
+- **Agents:** `Agent.create` / `Agent.resume` / `agent.send`.
+- **Agent state:** a **local agent store** (`LocalAgentStore`), kept by default under
+  `~/.cursor/projects/<workspace slug>/sdk-agent-store/<hash>/`.
+- **Sign-in:** Settings → Providers → Cursor, through `Cursor.auth.login`. The key lives in T3's own
+  secret store.
+
+The `cursor-agent` CLI keeps its chats elsewhere (`~/.cursor/chats/`). Its format turned out to be
+the same, so the CLI probes in 03 still apply, but T3 never touches CLI chats.
 
 ## Approach
 
-### Primary: build a new Cursor chat store
+A Cursor agent's state is a set of content-addressed blobs (JSON messages plus binary structure
+nodes) and a **checkpoint**: a root node naming the ordered message list sent to the model, the
+turn history shown to the user, context accounting and more (02). The SDK exposes this through
+public interfaces:
+- `createAgentPlatform({ localStore }).checkpointStore`, with `loadLatest`, `saveCheckpoint` and
+  `getBlobStore`;
+- the store's `agents` and `checkpoints` collections.
 
-Established by experiment (03): Cursor sends the model exactly the message list named in the
-chat's top node, and blobs are addressed by `sha256(content)`. A compacted chat is therefore:
+**Cursor's own summarizing** (`agent.summarize()`, or `/summarize` in the CLI) leaves the state as:
 
-1. Read the source chat's top node: an ordered list of message blob IDs.
-2. Cut the list at the chosen user message (fail-closed, see "Cut point" below).
-3. Have the model summarize the part before the cut (below).
-4. Write a **new** chat:
-   - the source's system and context blobs;
-   - one new user message blob holding the summary;
-   - the **same blob IDs** for every kept message;
-   - a new top node, turn nodes, context accounting, metadata and a transcript JSONL, all
-     consistent with what Cursor writes itself (gaps listed in 04).
-5. Verify the new chat by reading it back with the library and, in the canary, by resuming it with
-   `cursor-agent`.
-6. The fork's first send in T3 resumes that chat through ACP (`session/load` or
-   `session/resume`) instead of starting from scratch.
+```
+messages: [system, context, summary (isSummary), …messages after the summary]
+messageCountAtLastCompaction: 3
+turns:    [every original turn, kept for display]
+```
 
-### Fallback: text replay
+**A compacted agent is that same state, with the original kept messages after the summary.**
+Verified end to end through the SDK's public interfaces only (03, "SDK compaction"):
 
-If the store format changes or a check fails, the same result can be produced without touching
-Cursor's files: a fresh Cursor session whose first prompt holds the summary and a full text record
-of the kept part, in an XML-style format that keeps tool calls and results, then the user's
-message. It's lower fidelity, since the model sees past tool use as text, but it relies on nothing
-private. The format is sketched in 05. It's the fallback, not the plan.
+1. **Load** the source agent's checkpoint (`loadLatest`) and its blobs.
+2. **Find the cut:** the index of the chosen user prompt in the message list (fail-closed, below).
+3. **Get a summary** of the part before the cut (below).
+4. **Create a new agent** and copy the source's blobs into it (the blob store is per agent).
+5. **Add the summary** as one user message blob shaped like Cursor's:
+   `[Previous conversation summary]: Summary:\n…`, with
+   `providerOptions: { cursor: { isSummary: true } }`.
+6. **Save a checkpoint** whose message list is system, context, summary, then the kept messages
+   unchanged, with `messageCountAtLastCompaction = 3` and all turns kept. `saveCheckpoint` also
+   points the new agent at it.
+7. **Verify** by reading it back (`loadLatest`). The canary also resumes it and checks recall.
 
-### The summary call
+The fork's first send in T3 then resumes the new agent (`Agent.resume`), as for any Cursor thread.
 
-A throwaway Cursor session (`session/new`) in **plan or ask mode** (read-only), with every
-permission request refused. Its first prompt holds the part before the cut, rendered as text from
-the source chat's own blobs, plus the summary instructions. The baseline instructions are the ones
-Claude Code uses (`du-local/compaction/runs/…/scripts/strategy-claude-default.txt`). The session is
-deleted afterwards. This keeps the cut exact and depends on the fewest Cursor features.
+### The summary: pluggable strategies
 
-Alternative, not chosen: fork the source session with ACP `session/fork` and ask it to summarize
-"everything before message X". It's cheaper thanks to the cache, but the boundary would be found
-by the model rather than fixed by T3, and T3's Cursor adapter doesn't use `session/fork` yet.
+The summary is written on a **head agent**: a temporary copy of the source holding only the
+messages before the cut, built with the same technique. The model therefore reads the real earlier
+messages, tool calls included, and the boundary is exact. The head agent is deleted afterwards.
 
-### Cut point
+How the text is produced is a **summary strategy**. Strategies are provider-neutral data, shared
+with the Claude implementation (see "Strategies" below):
+- **`prompt:<name>`:** our own prompt, from a file in the shared prompt library, sent as the next
+  message to the head agent. The `<summary>` block is taken from the reply. The default is
+  `prompt:claude-default` (Claude Code's own "summarize up to here" prompt).
+- **`cursor-native`:** Cursor's server-side summarizer, `headAgent.summarize()`. It takes no
+  options, so the prompt is Cursor's, invisible and not configurable. A baseline for comparison.
 
-Same rule as the Claude design: fail-closed, never fuzzy on its own. In Cursor's store, a user
-prompt is a user message whose last text part is
-`<timestamp>…</timestamp>\n<user_query>\n…\n</user_query>` (02). The cut is placed before the
-message whose `user_query` matches the chosen T3 message, with structural checks first: a clean
-turn boundary, every tool call answered by a result before the cut. How T3's records map to
-Cursor's per-turn nodes is open (05).
+Whatever the strategy, the text is wrapped in Cursor's native shape:
+`[Previous conversation summary]: Summary:\n<text>`, marked `isSummary`.
 
-## How it plugs into T3
+**The summary call runs in normal agent mode** with the thread's own tools, and **no tool guard**.
+The prompt asks for text only. If the model does run a tool anyway, that's accepted: the workspace
+is under git, and the agent runs sandboxed. A reply without a `<summary>` block is retried once,
+then the compaction fails.
 
-The T3 side (fork, outbox effect, transfer state, marker, sends blocked while running, capability
-flag `supportsPartialCompaction`) is the Claude design, implemented once. Cursor needs:
-- an adapter implementation of the compaction method, built on the library (04);
-- attaching the prepared chat on the fork's first send.
+(Rejected: refusing executors through `resourceProviderOptions`. In probe 4 the write override was
+called but the file was still created, and the shell override was never called, so they don't
+reliably block. `disallowedTools` would work, but isn't needed.)
 
-The Cursor adapter lives in `packages/provider-cursor`, with ACP in `packages/effect-acp` and
-`packages/provider-acp`.
+### Strategies (shared with Claude)
+
+```ts
+// packages/shared/src/compaction/summaryStrategies.ts
+export type SummaryStrategy =
+  | { readonly id: "cursor-native"; readonly kind: "native" }
+  | { readonly id: `prompt:${string}`; readonly kind: "prompt"; readonly prompt: string };
+export const DEFAULT_SUMMARY_STRATEGY_ID = "prompt:claude-default";
+```
+
+- **Prompt texts** live in `packages/shared/src/compaction/prompts/`.
+- **Each provider adapter declares which kinds it can run:** Claude runs `prompt`, Cursor runs
+  `prompt` and `native`. An unsupported choice falls back to the default, and the fallback is
+  logged.
+- **Switching** is by the code-level default. The evaluation bench, or an explicit option, can pick
+  a strategy per run.
+- **The strategy id is recorded** on the fork's compaction state.
+
+**Backporting to Claude** is part of this plan. Today `CLAUDE_FORK_COMPACTION_PROMPT` is a constant in
+`apps/server/src/orchestration-v2/Adapters/ClaudeForkCompaction.ts`, sent by `ClaudeAdapterV2` on
+the session resumed at the cut. It moves into the prompt library as `prompt:claude-default`, and the
+adapter receives the resolved strategy instead.
+
+### The cut point
+
+Fail-closed, as in the Claude design. A user prompt is a user message whose text holds
+`<timestamp>…</timestamp>\n<user_query>\n…\n</user_query>`, and Cursor's prompt messages carry
+`providerOptions.cursor.requestId`. The cut must:
+- match exactly one prompt;
+- sit on a clean turn boundary (every tool call before it answered before it);
+- come after any earlier summary (`messageCountAtLastCompaction`).
+
+How a T3 message maps to a Cursor prompt (text, request id or turn) is open (05).
+
+## What's reused from the Claude work
+
+- **The T3 side:** the fork with `compactUpTo`, the outbox effect, the transfer's `compaction` state,
+  the marker, sends blocked while running, the `supportsPartialCompaction` capability, and the
+  evaluation bench (`du-local/compaction/working-docs/03`).
+- **Cursor-specific:** the adapter's compaction method and attaching the prepared agent on first
+  send, built on the library (04).

@@ -31,6 +31,8 @@ export interface CompactInput {
   readonly sourceAgentId: string;
   /** The run whose prompt is the first kept message. */
   readonly runId: string;
+  /** The fork point: the kept part ends where this run left the source. */
+  readonly headRunId: string;
   /** Names the new agent: the same seed gives the same agent id, so a retry finds an earlier result. */
   readonly seed: string;
   readonly summarize: Summarizer;
@@ -50,15 +52,40 @@ export function compactedAgentId(seed: string): string {
 }
 
 /**
- * The cut index of a run's prompt in the source's latest state: the message count of the run's
- * start checkpoint, confirmed by the prompt's request id and an unchanged prefix.
+ * The source as the fork point's run left it. Cursor state is content-addressed and append-only,
+ * so that root stays readable however far the source has moved on since.
+ */
+async function inspectForkPoint(
+  store: LocalAgentStore,
+  platform: CursorAgentPlatform,
+  sourceAgentId: string,
+  headRunId: string,
+): Promise<InspectedAgent> {
+  const run = await store.runs.get({ agentId: sourceAgentId, runId: headRunId });
+  if (run === null) throw refuse("run-not-found", `${sourceAgentId} has no run ${headRunId}`);
+  const ref = run.latestCheckpointRef;
+  const root = ref
+    ? await store.checkpoints.get({ agentId: sourceAgentId, blobId: ref.rootBlobId })
+    : null;
+  if (!ref || root === null) {
+    throw refuse("no-fork-point-checkpoint", `run ${headRunId} has no saved end state`);
+  }
+  if (ref.schemaVersion !== 1) {
+    throw refuse("unsupported-schema", `run ${headRunId} end checkpoint schema is not 1`);
+  }
+  return inspectAgent(store, platform, sourceAgentId, ref.rootBlobId);
+}
+
+/**
+ * The cut index of a run's prompt in `base`, the state the fork keeps: the message count of the
+ * run's start checkpoint, confirmed by the prompt's request id and an unchanged prefix.
  */
 export async function resolveCutByRun(
   store: LocalAgentStore,
-  source: InspectedAgent,
+  base: InspectedAgent,
   runId: string,
 ): Promise<number> {
-  const agentId = source.doc.agentId;
+  const agentId = base.doc.agentId;
   const run = await store.runs.get({ agentId, runId });
   if (run === null) throw refuse("run-not-found", `${agentId} has no run ${runId}`);
   const ref = run.startCheckpointRef;
@@ -67,14 +94,17 @@ export async function resolveCutByRun(
     throw refuse("unsupported-schema", `run ${runId} start checkpoint schema is not 1`);
   }
   const start = decodeLike(
-    source.state,
+    base.state,
     await readBlob(store, agentId, ref.rootBlobId),
     `run ${runId} start checkpoint`,
   );
   const startIds = start.rootPromptMessagesJson.map(hex);
   const cut = startIds.length;
   if (cut <= 2) throw refuse("nothing-to-summarize", `run ${runId} starts the conversation`);
-  const prompt = source.messages[cut];
+  if (cut >= base.messageIds.length) {
+    throw refuse("run-after-fork-point", `run ${runId} came after the fork point`);
+  }
+  const prompt = base.messages[cut];
   if (
     !run.requestId ||
     prompt?.role !== "user" ||
@@ -84,11 +114,11 @@ export async function resolveCutByRun(
   }
   // System and context (0-1) are regenerated every turn; everything after them must be unchanged.
   for (let i = 2; i < cut; i++) {
-    if (startIds[i] !== source.messageIds[i]) {
+    if (startIds[i] !== base.messageIds[i]) {
       throw refuse("prefix-mismatch", `message ${i} changed since run ${runId} started`);
     }
   }
-  if (cut < (source.state.messageCountAtLastCompaction ?? 0)) {
+  if (cut < (base.state.messageCountAtLastCompaction ?? 0)) {
     throw refuse("cut-inside-summary", `message ${cut} is inside an earlier summary`);
   }
   return cut;
@@ -210,12 +240,13 @@ async function verifyCompacted(
 }
 
 /**
- * Creates a new agent holding `sourceAgentId`'s conversation compacted up to `runId`'s prompt:
- * a summary of everything before it, then every message from it on, unchanged. Only new agents
- * are written. A verified agent from an earlier call with the same seed is returned as is.
+ * Creates a new agent holding `sourceAgentId`'s conversation as `headRunId` left it, compacted up
+ * to `runId`'s prompt: a summary of everything before it, then every message from it to the fork
+ * point, unchanged. Later turns on the source don't change the result. Only new agents are
+ * written. A verified agent from an earlier call with the same seed is returned as is.
  */
 export async function compactAgent(input: CompactInput): Promise<CompactResult> {
-  const { store, sourceAgentId, runId, seed } = input;
+  const { store, sourceAgentId, runId, headRunId, seed } = input;
   const before = await fingerprintAgent(store, sourceAgentId);
   const sourceDoc = await store.agents.get({ agentId: sourceAgentId });
   if (sourceDoc === null) throw refuse("agent-not-found", `no agent ${sourceAgentId}`);
@@ -224,12 +255,12 @@ export async function compactAgent(input: CompactInput): Promise<CompactResult> 
     if (active?.status === "running") throw refuse("source-busy", `${sourceAgentId} is running`);
   }
   const platform = await platformFor(store, sourceDoc.cwd);
-  const source = await inspectAgent(store, platform, sourceAgentId);
-  const cut = await resolveCutByRun(store, source, runId);
+  const base = await inspectForkPoint(store, platform, sourceAgentId, headRunId);
+  const cut = await resolveCutByRun(store, base, runId);
 
   const agentId = compactedAgentId(seed);
   if ((await store.agents.get({ agentId })) !== null) {
-    const reused = await verifyCompacted(store, platform, source, cut, agentId).then(
+    const reused = await verifyCompacted(store, platform, base, cut, agentId).then(
       () => true,
       () => false,
     );
@@ -244,9 +275,9 @@ export async function compactAgent(input: CompactInput): Promise<CompactResult> 
     await buildAgent({
       store,
       platform,
-      source,
+      source: base,
       agentId: headId,
-      messageIds: source.messageIds.slice(0, cut),
+      messageIds: base.messageIds.slice(0, cut),
     });
     summary = (await input.summarize({ agentId: headId, cwd: sourceDoc.cwd, store })).trim();
   } finally {
@@ -259,13 +290,13 @@ export async function compactAgent(input: CompactInput): Promise<CompactResult> 
     await buildAgent({
       store,
       platform,
-      source,
+      source: base,
       agentId,
-      messageIds: [...source.messageIds.slice(0, 2), blob.id, ...source.messageIds.slice(cut)],
+      messageIds: [...base.messageIds.slice(0, 2), blob.id, ...base.messageIds.slice(cut)],
       extraBlobs: [blob],
       messageCountAtLastCompaction: 3,
     });
-    await verifyCompacted(store, platform, source, cut, agentId);
+    await verifyCompacted(store, platform, base, cut, agentId);
     if ((await fingerprintAgent(store, sourceAgentId)) !== before) {
       throw refuse("source-changed", `${sourceAgentId} changed while compacting`);
     }
@@ -276,14 +307,9 @@ export async function compactAgent(input: CompactInput): Promise<CompactResult> 
   return { agentId, cut, reused: false };
 }
 
-export interface CompactAtHeadInput extends CompactInput {
-  /** The run that left the source in its latest state: the fork point. */
-  readonly headRunId: string;
-}
-
-export interface CompactAtHeadResult extends CompactResult {
+export interface CompactAtForkPointResult extends CompactResult {
   readonly summary: string;
-  /** An estimate: the source's context size, scaled by the share of message bytes kept. */
+  /** An estimate: the fork point's context size, scaled by the share of message bytes kept. */
   readonly tokensAfter: number | undefined;
 }
 
@@ -293,30 +319,22 @@ async function messageBytes(store: LocalAgentStore, agentId: string, ids: readon
   return total;
 }
 
-/**
- * `compactAgent` for a fork taken at the source's latest state. Refuses unless `headRunId` left
- * the source as it is now, so the kept part ends exactly at the fork point.
- */
-export async function compactAtHead(input: CompactAtHeadInput): Promise<CompactAtHeadResult> {
+/** `compactAgent`, plus the summary read back from the built agent and its estimated size. */
+export async function compactAtForkPoint(input: CompactInput): Promise<CompactAtForkPointResult> {
   const { store, sourceAgentId, headRunId } = input;
+  const result = await compactAgent(input);
   const doc = await store.agents.get({ agentId: sourceAgentId });
   if (doc === null) throw refuse("agent-not-found", `no agent ${sourceAgentId}`);
-  const head = await store.runs.get({ agentId: sourceAgentId, runId: headRunId });
-  const headRoot = head?.latestCheckpointRef?.rootBlobId;
-  if (headRoot === undefined || headRoot !== doc.latestCheckpoint?.rootBlobId) {
-    throw refuse("not-at-head", `${sourceAgentId} changed after run ${headRunId}`);
-  }
-  const result = await compactAgent(input);
   const platform = await platformFor(store, doc.cwd);
-  const source = await inspectAgent(store, platform, sourceAgentId);
+  const base = await inspectForkPoint(store, platform, sourceAgentId, headRunId);
   const built = await inspectAgent(store, platform, result.agentId);
   const summary = summaryText(built);
   if (summary === undefined) {
     throw refuse("verification-failed", `${result.agentId} has no summary message`);
   }
-  const before = await messageBytes(store, sourceAgentId, source.messageIds);
+  const before = await messageBytes(store, sourceAgentId, base.messageIds);
   const after = await messageBytes(store, result.agentId, built.messageIds);
-  const used = source.state.tokenDetails.usedTokens;
+  const used = base.state.tokenDetails.usedTokens;
   const tokensAfter = used > 0 && before > 0 ? (used * after) / before : after / 4;
   return { ...result, summary, tokensAfter: Math.round(tokensAfter) || undefined };
 }

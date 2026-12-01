@@ -350,7 +350,10 @@ const CURSOR_COMPACTION_REFUSALS: Partial<Record<CompactionRefusal, string>> = {
     "Cursor has no saved state from just before this message, so it can't be cut there.",
   "nothing-to-summarize": "There's nothing before this message to summarize.",
   "cut-inside-summary": "This message is from before an earlier Cursor summary.",
-  "not-at-head": "Cursor's conversation changed after the fork point, so it can't be cut exactly.",
+  "agent-not-found": "The source Cursor conversation is no longer available.",
+  "no-fork-point-checkpoint":
+    "Cursor has no saved state for the fork point, so the fork can't be compacted.",
+  "run-after-fork-point": "This message comes after the fork point.",
   "source-busy": "Wait for the thread to finish before compacting.",
 };
 

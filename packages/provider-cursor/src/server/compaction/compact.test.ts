@@ -9,7 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { loadCursorSdk, loadCursorSqlite } from "../sdk.ts";
 import {
   compactAgent,
-  compactAtHead,
+  compactAtForkPoint,
   compactedAgentId,
   resolveCutByRun,
   summaryBlob,
@@ -77,7 +77,8 @@ async function pointAt(store: LocalAgentStore, agentId: string, rootBlobId: stri
 /**
  * A source agent written through the SDK's store APIs, shaped like a real one: system and context
  * regenerated every turn, one prompt (with a request id) and reply per turn, a tool call in turn 2,
- * and one finished run per turn whose start checkpoint is the previous turn's latest.
+ * and one finished run per turn whose start checkpoint is the previous turn's latest. `addTurns`
+ * continues the conversation.
  */
 async function makeSource({ store, cwd, platform }: Fixture, turnCount: number) {
   const sdk = loadCursorSdk();
@@ -105,7 +106,7 @@ async function makeSource({ store, cwd, platform }: Fixture, turnCount: number) 
   const turns: Uint8Array[] = [];
   const cuts: number[] = [];
   let previous: LocalAgentCheckpointRef | null = null;
-  for (let turn = 1; turn <= turnCount; turn++) {
+  const addTurn = async (turn: number) => {
     const requestId = `req-${turn}`;
     cuts.push(2 + conversation.length);
     conversation.push(
@@ -154,8 +155,12 @@ async function makeSource({ store, cwd, platform }: Fixture, turnCount: number) 
       },
     });
     previous = latest;
-  }
-  return { agentId, cuts };
+  };
+  for (let turn = 1; turn <= turnCount; turn++) await addTurn(turn);
+  const addTurns = async (count: number) => {
+    for (let i = 0; i < count; i++) await addTurn(turns.length + 1);
+  };
+  return { agentId, cuts, addTurns };
 }
 
 async function expectRefusal(promise: Promise<unknown>, reason: CompactionRefusal) {
@@ -179,18 +184,28 @@ describe("Cursor compaction", () => {
       const cut = source.cuts[2] ?? -1;
 
       const heads: string[][] = [];
-      const result = await compactAgent({
-        store,
-        sourceAgentId: source.agentId,
-        runId: "run-3",
-        seed: "thread-1",
-        summarize: async (head) => {
-          heads.push([...(await inspectAgent(store, platform, head.agentId)).messageIds]);
-          return "Planted: the answer is FORTY-TWO.";
-        },
-      });
+      const compactAt = (seed: string, summarize: (head: { agentId: string }) => Promise<string>) =>
+        compactAtForkPoint({
+          store,
+          sourceAgentId: source.agentId,
+          runId: "run-3",
+          headRunId: "run-4",
+          seed,
+          summarize,
+        });
+      const recordHead = async (head: { agentId: string }) => {
+        heads.push([...(await inspectAgent(store, platform, head.agentId)).messageIds]);
+        return "Planted: the answer is FORTY-TWO.";
+      };
+      const result = await compactAt("thread-1", recordHead);
 
-      expect(result).toEqual({ agentId: compactedAgentId("thread-1"), cut, reused: false });
+      expect(result).toEqual({
+        agentId: compactedAgentId("thread-1"),
+        cut,
+        reused: false,
+        summary: "Planted: the answer is FORTY-TWO.",
+        tokensAfter: expect.any(Number),
+      });
       expect(heads).toEqual([sourceState.messageIds.slice(0, cut)]);
       const built = await inspectAgent(store, platform, result.agentId);
       expect(built.messageIds).toEqual([
@@ -205,26 +220,20 @@ describe("Cursor compaction", () => {
       expect((await store.runs.list({ filter: { agentIds: [result.agentId] } })).items).toEqual([]);
       const agents = (await store.agents.list()).items.map((agent) => agent.agentId).toSorted();
       expect(agents).toEqual([source.agentId, result.agentId].toSorted());
-
-      const retryAt = (headRunId: string) =>
-        compactAtHead({
-          store,
-          sourceAgentId: source.agentId,
-          runId: "run-3",
-          headRunId,
-          seed: "thread-1",
-          summarize: () => Promise.reject(new Error("a verified result needs no summary")),
-        });
-      // Run 4 came after run 3, so a fork taken at run 3 would keep messages past its point.
-      await expectRefusal(retryAt("run-3"), "not-at-head");
-      const retry = await retryAt("run-4");
-      expect(retry).toEqual({
-        ...result,
-        reused: true,
-        summary: "Planted: the answer is FORTY-TWO.",
-        tokensAfter: expect.any(Number),
-      });
       expect(await fingerprintAgent(store, source.agentId)).toBe(before);
+
+      // The source moves on; the fork point's snapshot still gives the same result.
+      await source.addTurns(2);
+      const retry = await compactAt("thread-1", () =>
+        Promise.reject(new Error("a verified result needs no summary")),
+      );
+      expect(retry).toEqual({ ...result, reused: true });
+      const rebuilt = await compactAt("thread-1-rebuilt", recordHead);
+      expect(heads).toEqual([0, 1].map(() => sourceState.messageIds.slice(0, cut)));
+      const rebuiltAgent = await inspectAgent(store, platform, rebuilt.agentId);
+      expect(rebuiltAgent.messageIds).toEqual(built.messageIds);
+      expect(rebuiltAgent.doc.latestCheckpoint).toEqual(built.doc.latestCheckpoint);
+      expect(rebuilt.tokensAfter).toBe(result.tokensAfter);
     },
   );
 
@@ -239,6 +248,7 @@ describe("Cursor compaction", () => {
       store,
       sourceAgentId: source.agentId,
       runId: "run-10",
+      headRunId: "run-12",
       seed: "big",
       summarize: async () => "summary",
     });
@@ -392,6 +402,50 @@ describe("Cursor compaction", () => {
     await edit(fixture, source.agentId);
     await expectRefusal(
       resolveCutByRun(store, await inspectAgent(store, platform, source.agentId), runId),
+      reason,
+    );
+  });
+
+  it.each<[string, string, CompactionRefusal, Edit]>([
+    ["a chosen run after the fork point", "run-4", "run-after-fork-point", async () => undefined],
+    [
+      "a fork-point run with no end checkpoint",
+      "run-3",
+      "no-fork-point-checkpoint",
+      async ({ store }, agentId) => {
+        const run = await store.runs.get({ agentId, runId: "run-3" });
+        await store.runs.update({ run: { ...run!, latestCheckpointRef: null } });
+      },
+    ],
+    [
+      "a fork-point checkpoint whose root is gone",
+      "run-3",
+      "no-fork-point-checkpoint",
+      async ({ store }, agentId) => {
+        const run = await store.runs.get({ agentId, runId: "run-3" });
+        const blobId = run?.latestCheckpointRef?.rootBlobId ?? "";
+        await store.checkpoints.delete({ filter: { agentIds: [agentId], blobIds: [blobId] } });
+      },
+    ],
+    [
+      "a deleted source agent",
+      "run-3",
+      "agent-not-found",
+      async ({ store }, agentId) => store.agents.delete({ filter: { agentIds: [agentId] } }),
+    ],
+  ])("compaction at run-3 refuses %s", async (_, runId, reason, edit) => {
+    await using fixture = await fixtureStore("jsonl");
+    const source = await makeSource(fixture, 4);
+    await edit(fixture, source.agentId);
+    await expectRefusal(
+      compactAgent({
+        store: fixture.store,
+        sourceAgentId: source.agentId,
+        runId,
+        headRunId: "run-3",
+        seed: "refused",
+        summarize: () => Promise.reject(new Error("refused before summarizing")),
+      }),
       reason,
     );
   });

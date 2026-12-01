@@ -15,10 +15,10 @@ beyond the package's SDK loader. Refusals are `CursorCompactionError` with a `re
 `compact.test.ts`; canary in `packages/provider-cursor/scripts/compaction-canary.ts`.
 
 ```ts
-compactAgent({ store, sourceAgentId, runId, seed, summarize }) // → { agentId, cut, reused }
+compactAgent({ store, sourceAgentId, runId, headRunId, seed, summarize }) // → { agentId, cut, reused }
 compactedAgentId(seed)                                          // agent-<uuid>, deterministic
-inspectAgent(store, platform, agentId)                          // format check
-resolveCutByRun(store, inspected, runId)                        // cut index
+inspectAgent(store, platform, agentId, rootBlobId?)             // format check, latest or an earlier root
+resolveCutByRun(store, base, runId)                             // cut index in the base
 promptSummarizer(promptText, resumeOptions) / nativeSummarizer(resumeOptions)
 fingerprintAgent(store, agentId)
 ```
@@ -37,11 +37,16 @@ loaded state object (typed `unknown`), so the library checks it.
   - the state object has the known fields with the expected types (`rootPromptMessagesJson` an
     array of 32-byte ids, `turns`, `messageCountAtLastCompaction`, `tokenDetails`, …);
   - every message blob read parses as the known JSON shape (02), and `sha256(data) == id`.
-- **Find the cut by run** (01 "The cut point"): the run's start checkpoint gives the index; the
-  run's `requestId` must be on the prompt there and `latest[2..cut)` must equal `start[2..cut)`.
-  Refuse with no start checkpoint, on either check failing, or when the cut is inside an earlier
-  summary. (No prompt listing or text matching: T3 knows the run id.)
-- **Build a head agent:** a temporary copy of the source holding only the messages before the cut.
+- **Pin the base** to the fork point: the state `headRunId` recorded as its `latestCheckpointRef`,
+  not the source's current state. Refuse when the source agent is gone, or the run has no end
+  checkpoint or its root blob is missing. Everything below (cut, head, kept part, turns, token
+  details, verification) reads the base, so the result doesn't depend on how far the source moved.
+- **Find the cut by run** (01 "The cut point"): the run's start checkpoint gives the index; it must
+  fall inside the base (the run is at or before the fork point), the run's `requestId` must be on
+  the prompt there, and `base[2..cut)` must equal `start[2..cut)`. Refuse with no start checkpoint,
+  on either check failing, or when the cut is inside an earlier summary of the base. (No prompt
+  listing or text matching: T3 knows the run id.)
+- **Build a head agent:** a temporary copy of the base holding only the messages before the cut.
 - **Summarize through a strategy** (01 "The summary"). The library takes a
   `summarize(head) => Promise<string>` callback, or a strategy descriptor:
   - `prompt` kind: `head.send(promptText)` in normal agent mode, with no tool guard, then take the
@@ -52,7 +57,7 @@ loaded state object (typed `unknown`), so the library checks it.
   Delete the head agent afterwards.
 - **Build the compacted agent:**
   - create a new agent;
-  - copy the source's blobs;
+  - copy the source's blobs (all of them, so later turns' blobs come along unused);
   - add the summary blob (native shape, `isSummary`);
   - `saveCheckpoint` with system, context, summary and the kept ids, `messageCountAtLastCompaction =
     3`, and all turns.
@@ -120,14 +125,13 @@ A script, never run in CI or by `vp test`: `vp run compaction:canary` in `packag
 ## In T3
 
 **Built (2026-11-30).** Three layers, each tested at its own level:
-- **Library:** `compactAtHead` wraps `compactAgent`. It first refuses (`not-at-head`) unless the
-  fork point's run left the source in its latest state, then reads the summary back from the built
-  agent and estimates its context: the source's `tokenDetails.usedTokens` scaled by the share of
-  message bytes kept (bytes / 4 when the source reports none). The fork's first turn reports the
-  exact count.
+- **Library:** `compactAtForkPoint` wraps `compactAgent`. It reads the summary back from the built
+  agent and estimates its context: the base's `tokenDetails.usedTokens` scaled by the share of
+  message bytes kept (bytes / 4 when the base reports none). The fork's first turn reports the
+  exact count. The source may have moved past the fork point; the base is still the fork point's.
 - **Runner:** `CursorAgentSdkRunner.compactAgent` (optional, so test fakes needn't implement it)
   opens the SDK default SQLite store for the workspace (`SqliteLocalAgentStore.open({ workspaceRef:
-  cwd })`), runs `compactAtHead` with `promptSummarizer` or `nativeSummarizer`, and disposes the
+  cwd })`), runs `compactAtForkPoint` with `promptSummarizer` or `nativeSummarizer`, and disposes the
   store. The summary call gets the thread's agent options (model, key, sandbox, setting sources)
   but no T3 MCP server.
 - **Adapter:** `compactFork` (`compactForkSummaryKinds: ["prompt", "native"]`) and
@@ -137,5 +141,6 @@ A script, never run in CI or by `vp test`: `vp run compaction:canary` in `packag
 its own connection. That is safe because the SDK runs those files in WAL mode with a 5 s busy
 timeout (03, "T3 integration"), and the library writes only new agents' rows and per-agent files;
 it reads the source. The adapter closes the source's live agent first, as Claude does, so no run
-writes the source meanwhile, and the library's before/after fingerprint refuses if anything did.
+writes the source meanwhile, and the library's before/after fingerprint refuses if anything did
+during the build (a retry then succeeds, since the base is pinned).
 Two T3 servers on one workspace remain Q6.

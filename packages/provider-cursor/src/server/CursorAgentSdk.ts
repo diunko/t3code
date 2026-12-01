@@ -18,7 +18,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
-import { compactAtHead } from "./compaction/compact.ts";
+import { compactAtForkPoint } from "./compaction/compact.ts";
 import { nativeSummarizer, promptSummarizer } from "./compaction/summarizers.ts";
 import * as CursorSdk from "./CursorSdk.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
@@ -117,7 +117,7 @@ export interface CursorAgentSdkCompactInput {
   readonly sourceAgentId: string;
   /** The run whose prompt is the first kept message. */
   readonly runId: string;
-  /** The run that left the source in its latest state. */
+  /** The fork point: the kept part ends where this run left the source. */
   readonly headRunId: string;
   /** Names the new agent, so a retry finds what an earlier attempt built. */
   readonly seed: string;
@@ -678,7 +678,7 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
           // so this second connection is safe beside the SDK's own; only new agents are written.
           const store = await sdk.loadSqlite().SqliteLocalAgentStore.open({ workspaceRef: cwd });
           try {
-            const result = await compactAtHead({
+            const result = await compactAtForkPoint({
               store,
               sourceAgentId: input.sourceAgentId,
               runId: input.runId,

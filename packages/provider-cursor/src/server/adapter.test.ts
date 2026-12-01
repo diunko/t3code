@@ -1633,6 +1633,12 @@ describe("CursorAdapterV2", () => {
         "Cursor has no saved state from just before this message, so it can't be cut there.",
     },
     {
+      name: "explains a deleted source agent",
+      keptThread: "source",
+      fails: new CursorCompactionError({ reason: "agent-not-found", detail: "no agent" }),
+      expected: "The source Cursor conversation is no longer available.",
+    },
+    {
       name: "passes an unexplained library refusal through",
       keptThread: "source",
       fails: new CursorCompactionError({ reason: "prefix-mismatch", detail: "message 3" }),

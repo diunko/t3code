@@ -217,11 +217,27 @@ No model calls; read from the SDK bundle and checked in tests.
   with the runtime policy's `cwd` as `workspaceRef` (the same `cwd` normal turns pass).
 - **Head check:** 03 "T3's Cursor store" found each run's `startCheckpointRef` equal to the previous
   run's `latestCheckpointRef`, so an idle agent's `latestCheckpoint` is its last run's
-  `latestCheckpointRef`. The adapter refuses (`not-at-head`) unless the fork point's run is that
-  run. Not yet checked on a real thread whose last run failed.
+  `latestCheckpointRef`. The adapter refused (`not-at-head`) unless the fork point's run was that
+  run. Superseded on 2026-12-01 (below): the base is now the fork point's snapshot.
 - **Through T3:** an orchestration test runs a Cursor-driver fork compaction through the outbox
   effect and the real Cursor adapter (fake SDK runner), then the fork's first send attaches the
   prepared agent and resumes it by id.
+
+## 2026-12-01 · Pinning the base to the fork point (offline)
+
+Unit tests in `compact.test.ts`, on JSONL and SQLite fixture stores; no model calls.
+- **Hermetic:** compact at run 3 with the fork point at run 4, then continue the source two more
+  turns. A retry with the same seed reuses the verified agent without summarizing. A fresh build
+  with a new seed hands the summarizer the same head messages, and produces the same message list
+  and the same root blob id (`latestCheckpoint`) as the build before those turns, and the same
+  token estimate. The decoded fork-point root is a full state, so turns and token details come
+  from the fork point too.
+- **Refusals:** a chosen run after the fork point (`run-after-fork-point`), a fork-point run whose
+  `latestCheckpointRef` is null or whose root blob was deleted (`no-fork-point-checkpoint`), and a
+  deleted source agent (`agent-not-found`, shown in T3 as "The source Cursor conversation is no
+  longer available").
+- **Not checked on real data:** whether a failed or cancelled run always records a
+  `latestCheckpointRef`.
 
 ## Related evidence from the Claude work
 

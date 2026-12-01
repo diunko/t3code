@@ -62,8 +62,14 @@ turns:    [every original turn, kept for display]
 **A compacted agent is that same state, with the original kept messages after the summary.**
 Verified end to end through the SDK's public interfaces only (03, "SDK compaction"):
 
-1. **Load** the source agent's checkpoint (`loadLatest`) and its blobs.
-2. **Find the cut:** the index of the chosen user prompt in the message list (fail-closed, below).
+1. **Load the base:** the source agent's state at the fork point, and its blobs. That's the root the
+   fork point's run recorded (`run.latestCheckpointRef`), decoded with the loaded state's own class
+   (`loadLatest(...).constructor.fromBinary`), not the agent's current state. Cursor state is
+   content-addressed and append-only, so that root stays readable after the source moves on (03).
+   The result is therefore **hermetic**: the same however far the source thread has continued, so
+   a failed compaction can be retried after the user goes on in the source.
+2. **Find the cut:** the index of the chosen user prompt in the base's message list (fail-closed,
+   below).
 3. **Get a summary** of the part before the cut (below).
 4. **Create a new agent** and copy the source's blobs into it (the blob store is per agent).
 5. **Add the summary** as one user message blob shaped like Cursor's:
@@ -78,7 +84,7 @@ The fork's first send in T3 then resumes the new agent (`Agent.resume`), as for 
 
 ### The summary: pluggable strategies
 
-The summary is written on a **head agent**: a temporary copy of the source holding only the
+The summary is written on a **head agent**: a temporary copy of the base holding only the
 messages before the cut, built with the same technique. The model therefore reads the real earlier
 messages, tool calls included, and the boundary is exact. The head agent is deleted afterwards.
 
@@ -136,16 +142,21 @@ Verified on a real T3 Cursor thread (03, "T3's Cursor store"):
 ```
 T3 message X → its provider turn (nativeTurnRef = Cursor run id)
   → run.startCheckpointRef: the conversation just before X;
-    its message count is the cut index in the latest state
-  → check 1: run.requestId == latest[cut].providerOptions.cursor.requestId
-  → check 2: latest[2..cut) equals start[2..cut) by blob id
+    its message count is the cut index in the base
+base = the fork point's run.latestCheckpointRef (the source as the fork saw it)
+  → kept = base[cut..], summary head = base[0..cut)
+  → check 1: run.requestId == base[cut].providerOptions.cursor.requestId
+  → check 2: base[2..cut) equals start[2..cut) by blob id
     (positions 0–1, system and context, are regenerated every turn and excluded)
 ```
 
 Refuse when:
+- the source agent no longer exists ("the source Cursor conversation is no longer available");
+- the fork point's run recorded no end checkpoint, or its root blob is gone;
 - the run has no start checkpoint (a failed or the very first turn);
+- the run came after the fork point (the base doesn't contain its prompt);
 - either check fails;
-- the cut falls before `messageCountAtLastCompaction` (inside an earlier summary).
+- the cut falls before the base's `messageCountAtLastCompaction` (inside an earlier summary).
 
 No text matching: T3 appends its own instructions to every Cursor `<user_query>`, so the text never
 equals T3's message.
@@ -159,7 +170,8 @@ equals T3's message.
 
 - **Which run is the cut.** The service still finds the turn before X (for Claude's cursor and the
   "previous turn completed" check) and now also passes X's own turn (`keptTurn`). Cursor uses
-  `keptTurn.nativeTurnRef` (the SDK run id), and the fork point's turn (`headTurn`) as the head.
+  `keptTurn.nativeTurnRef` (the SDK run id), and the fork point's turn (`headTurn`), whose run's
+  end checkpoint is the base.
   Both must be on the source's current provider thread, otherwise the cut is refused: Cursor got
   that history as a handoff into a fresh agent.
 - **Adapter `compactFork`:** closes the live agent, then calls the runner's `compactAgent` with

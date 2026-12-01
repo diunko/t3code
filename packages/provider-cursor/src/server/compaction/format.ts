@@ -15,8 +15,9 @@ const CompactionRefusal = Schema.Literals([
   "blob-missing",
   "blob-hash-mismatch",
   "source-busy",
-  "not-at-head",
   "run-not-found",
+  "no-fork-point-checkpoint",
+  "run-after-fork-point",
   "no-start-checkpoint",
   "request-id-mismatch",
   "prefix-mismatch",
@@ -183,20 +184,30 @@ export const listBlobIds = (store: LocalAgentStore, agentId: string) =>
   );
 
 /**
- * Loads an agent's latest checkpoint and every message it sends to the model, refusing anything
- * that doesn't match the format this module was written against.
+ * Loads an agent's latest checkpoint, or the earlier root `rootBlobId` when given, and every message
+ * it sends to the model, refusing anything that doesn't match the format this module was written
+ * against.
  */
 export async function inspectAgent(
   store: LocalAgentStore,
   platform: CursorAgentPlatform,
   agentId: string,
+  rootBlobId?: string,
 ): Promise<InspectedAgent> {
   const doc = await store.agents.get({ agentId });
   if (doc === null) throw refuse("agent-not-found", `no agent ${agentId}`);
   if (doc.latestCheckpoint?.schemaVersion !== 1) {
     throw refuse("unsupported-schema", `${agentId} checkpoint schema is not 1`);
   }
-  const state = asCheckpointState(await platform.checkpointStore.loadLatest(agentId), agentId);
+  const latest = asCheckpointState(await platform.checkpointStore.loadLatest(agentId), agentId);
+  const state =
+    rootBlobId === undefined
+      ? latest
+      : decodeLike(
+          latest,
+          await readBlob(store, agentId, rootBlobId),
+          `${agentId} checkpoint ${rootBlobId}`,
+        );
   const messageIds = state.rootPromptMessagesJson.map(hex);
   const messages: CursorMessage[] = [];
   for (const id of messageIds) {

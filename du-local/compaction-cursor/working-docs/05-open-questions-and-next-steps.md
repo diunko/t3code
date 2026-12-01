@@ -52,9 +52,11 @@ Update this as questions are answered. Move each result into 02 and its evidence
    The wiring is tested with a fake runner; a real resume through T3 is still the manual check.
 9. ~~How the fork's first send adopts the prepared agent~~ **Answered (built):**
    `attachPreparedFork` returns a provider thread on the new agent id (01, "How it plugs into T3").
-13. **The head check on real data:** a source whose last run failed or was cancelled. If such a run
-    moves the agent's `latestCheckpoint` past the last completed run, `latest_stable` forks of it
-    are refused with `not-at-head`.
+13. ~~The head check on real data~~ **Gone (2026-12-01):** compaction no longer needs the source at
+    its head; the base is the fork point's recorded snapshot (01, 04), so a source that moved on,
+    including through a failed or cancelled run, doesn't block a compaction or its retry. Still
+    open: whether a failed or cancelled fork-point run always records a usable
+    `latestCheckpointRef` (if not, the fork is refused with `no-fork-point-checkpoint`).
 
 ### Behavior
 
@@ -74,6 +76,9 @@ Update this as questions are answered. Move each result into 02 and its evidence
   summary plus a full XML-style record of the kept part (format in `_archived/05`).
 - **The evaluation bench** applied to Cursor (`du-local/compaction/working-docs/03`).
 - **Compacting CLI chats** (`~/.cursor/chats`): the same format, but outside T3's scope.
+- **Pinned snapshot copy at fork creation:** copy the fork-point snapshot into the fork's own Cursor
+  agent when the fork is created, so compaction and its retry survive deletion of the source agent.
+  Costs duplicated storage, plus cleanup when the fork is deleted or continued with full history.
 
 ## Next steps
 

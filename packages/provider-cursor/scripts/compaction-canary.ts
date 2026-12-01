@@ -185,6 +185,7 @@ async function runStore(kind: StoreKind, root: string) {
         store: opened.store,
         sourceAgentId: sourceId,
         runId: runIds[CUT_TURN] ?? "",
+        headRunId: runIds.at(-1) ?? "",
         seed,
         summarize: pass.summarize,
       });
@@ -195,6 +196,7 @@ async function runStore(kind: StoreKind, root: string) {
           store: opened.store,
           sourceAgentId: sourceId,
           runId: runIds[CUT_TURN] ?? "",
+          headRunId: runIds.at(-1) ?? "",
           seed,
           summarize: () => Promise.reject(new Error("unexpected summary call")),
         });

@@ -30,15 +30,17 @@ const MARK_CLASS_NAME: Record<SidebarTreeMark, string> = {
   idle: "text-(--threads-tree-quiet)",
 };
 
+const STAR = (
+  <MarkSvg strokeWidth={1.05}>
+    <path d="M6.5 3.4v6.2M3.82 4.95l5.36 3.1M9.18 4.95l-5.36 3.1" />
+  </MarkSvg>
+);
+
 const MARK_GLYPH: Record<SidebarTreeMark, ReactNode> = {
   question: "?",
   approval: "?",
   failed: "!",
-  fresh: (
-    <MarkSvg strokeWidth={1.05}>
-      <path d="M6.5 3.4v6.2M3.82 4.95l5.36 3.1M9.18 4.95l-5.36 3.1" />
-    </MarkSvg>
-  ),
+  fresh: STAR,
   woke: (
     <MarkSvg strokeWidth={1.5}>
       <path
@@ -58,11 +60,7 @@ const MARK_GLYPH: Record<SidebarTreeMark, ReactNode> = {
       <circle cx="6.5" cy="6.5" r="3.4" />
     </MarkSvg>
   ),
-  idle: (
-    <MarkSvg strokeWidth={1.4}>
-      <path d="M3.5 6.5h6" strokeLinecap="round" />
-    </MarkSvg>
-  ),
+  idle: STAR,
 };
 
 /** The 18px column before a title. Decorative: the row's label and tooltip name the status. */

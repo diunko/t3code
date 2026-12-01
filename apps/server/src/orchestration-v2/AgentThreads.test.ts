@@ -152,6 +152,26 @@ describe("selectOpenAgentThreads", () => {
       ancestors: ["fork", "root"],
     },
     {
+      name: "brings a moved thread's place past an ancestor that is gone",
+      rows: [
+        row("root"),
+        row("place", { parent: "root", kind: "fork", override: "settled" }),
+        row("moved", { parent: "gone", kind: "fork", moved: "place" }),
+      ],
+      agents: [],
+      ancestors: ["place"],
+    },
+    {
+      name: "brings the finished agents that live ones run under",
+      rows: [
+        row("root"),
+        row("native", { parent: "root", native: true }),
+        row("live", { parent: "native", native: true, live: true }),
+      ],
+      agents: [],
+      ancestors: ["native"],
+    },
+    {
       name: "survives a cycle and leaves out agents with nothing left to hang on",
       rows: [row("a", { parent: "b" }), row("b", { parent: "a" }), row("lost", { parent: "gone" })],
       agents: ["a", "b"],

@@ -1,5 +1,5 @@
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { effectiveSnoozed, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
+import { threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import {
   resolveSettledThreadTimestamp,
   resolveThreadActivityTimestamp,
@@ -357,7 +357,8 @@ export function buildSidebarTree<TGroup extends TreeGroup, T extends TreeThread>
     resolveThreadBranch(
       thread,
       parentOf,
-      (top) => top.snoozedBranch === true && effectiveSnoozed(top, { now }),
+      // Without a row in Snoozed there is nothing to wake, so nothing is hidden.
+      (top) => top.snoozedBranch === true && places.get(keyOf(top)) === "snoozed",
     );
 
   const groupByProject = new Map<string, TGroup>();
@@ -512,7 +513,8 @@ export function buildSidebarTree<TGroup extends TreeGroup, T extends TreeThread>
               left.node.thread.environmentId.localeCompare(right.node.thread.environmentId),
           )
           .flatMap(({ node }) => [node, ...flatten(followers.get(node) ?? [])]);
-      return flatten(leaders);
+      // In a lineage cycle every sibling can have a leader.
+      return [...new Set([...flatten(leaders), ...siblings])];
     };
 
     const rowsOf = (siblings: ReadonlyArray<TreeNode<T>>) => {

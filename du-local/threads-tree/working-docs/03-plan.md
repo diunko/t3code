@@ -7,7 +7,7 @@
 | Display: rows, marks, project grouping, toggle | `97871cd88c` to `25b8b30dcd` | Keep |
 | Agents, Settled as a mirror, ghosts for agents | `8090edf722`, `6d31ec9504`, `217c55d541` | Keep, simplify the rules |
 | Lead and nest | `1f75e48255`, `53fa751bd1` (not pushed) | Replaced by the outline |
-| The outline (A) | `feat: threads tree as an outline` | Built, not reviewed |
+| The outline (A) | `feat: threads tree as an outline` | Built, reviewed |
 
 **Seen working:** a render of the sidebar with made-up threads, dark and light, moved and settled through
 its right-click menu. The dev data, read from a copy: the old lead and nest rows and events load, and
@@ -62,6 +62,8 @@ app.
 
 - After a reload while the newest thread is archived, unarchiving it doesn't refetch its agents until
   another settlement change or a reconnect.
+- Threads in a put-away branch still auto-settle by themselves, and then don't come back with it.
+- Until a side chat's settled ancestors are read, or when that read fails, an idle one has no row.
 - A failed agent read isn't retried until the next change or reconnect.
 - "N more" can be off for parents with tasks delegated to a linked environment, or agents hidden by tags.
 - At most 300 finished agents load at once.

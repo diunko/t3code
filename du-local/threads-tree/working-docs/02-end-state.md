@@ -68,6 +68,7 @@ Top to bottom: pinned rows, the active tree, Working, Snoozed, Settled. Active, 
 - **Auto-settle, earlier settles, and settles from elsewhere** (default sidebar, mobile, agents) don't set
   it, so children stay under the ghost. Settling a settled branch again from there leaves it as it is.
 - **Agents follow the same rule as forks:** only a branch settle takes them along.
+- **A snooze takes the branch only while the thread has a row in Snoozed** to wake it from. Agents don't.
 - A branch settle leaves running members running; the existing guard still refuses to settle a thread
   that is itself running.
 - **The count on Settled** stays as today: threads and side chats settled themselves.

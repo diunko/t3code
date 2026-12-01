@@ -49,7 +49,7 @@ function agentThreadMarks(
 /**
  * Which reads a shell change makes stale. Rows held here stay current, so an open read is stale only
  * when agents no shell sent may have opened (a thread settled, un-settled, moved, or an old one came),
- * or a new thread's parent is not held. A settled read also counts each parent's agents, so it is
+ * or a new fork's ancestors may not be held. A settled read also counts each parent's agents, so it is
  * stale when one stops, starts, or leaves.
  */
 export function staleAgentThreadReads(
@@ -66,11 +66,9 @@ export function staleAgentThreadReads(
     if (prior === undefined) {
       // A thread created since has no agents that a read could have missed.
       open ||= DateTime.toEpochMillis(thread.createdAt) <= previous.newestCreatedMs;
-      const { parentThreadId } = thread.lineage;
       open ||=
         thread.lineage.relationshipToParent !== "subagent" &&
-        parentThreadId !== null &&
-        !marks.marks.has(parentThreadId);
+        thread.lineage.parentThreadId !== null;
       settled ||= !isListedThreadLineage(thread.lineage) && !isLiveSubagentShell(thread);
       continue;
     }

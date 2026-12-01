@@ -128,10 +128,14 @@ describe("staleAgentThreadReads", () => {
       settled: true,
     },
     {
-      name: "a held thread is forked",
-      next: [...base, row("new", { parent: "root", kind: "fork", createdAt: 9 })],
-      open: false,
-      settled: false,
+      name: "a held settled thread, whose ancestors may not be held, is forked",
+      before: [[row("done", { parent: "old", kind: "fork", override: "settled", createdAt: 5 })]],
+      next: [
+        row("done", { parent: "old", kind: "fork", override: "settled", createdAt: 5 }),
+        row("new", { parent: "done", kind: "fork", createdAt: 9 }),
+      ],
+      open: true,
+      settled: true,
     },
     {
       name: "a thread the shell had left out arrives",

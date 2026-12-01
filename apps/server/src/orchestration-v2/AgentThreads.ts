@@ -58,18 +58,19 @@ function indexAgents(index: ReadonlyArray<IndexEntry>) {
         inSettledBranch: settledTopOf(agent) !== null,
         failed: agent.failed,
       }),
-    /** Every position is an ancestor in the lineage, so moved threads need no walk of their own. */
+    /** Where each came from and where it was moved: a gone ancestor can hide one from the other. */
     ancestorIdsOf: (entries: ReadonlyArray<IndexEntry>, sentIds: ReadonlySet<ThreadId>) => {
       const ancestorIds = new Set<ThreadId>();
-      for (const entry of entries) {
-        for (
-          let parent = resolveThreadTreeParent(entry, find, null);
-          parent !== null && !ancestorIds.has(parent.id) && !sentIds.has(parent.id);
-          parent = resolveThreadTreeParent(parent, find, null)
-        ) {
+      const pending = [...entries];
+      for (const entry of pending) {
+        for (const parent of [resolveThreadTreeParent(entry, find, null), parentOf(entry)]) {
+          if (parent === null || ancestorIds.has(parent.id) || sentIds.has(parent.id)) continue;
           // A listed thread that is not settled is in every shell, and has its ancestors read too.
-          if (isListedThreadLineage(parent.lineage) && parent.settledOverride !== "settled") break;
+          if (isListedThreadLineage(parent.lineage) && parent.settledOverride !== "settled") {
+            continue;
+          }
           ancestorIds.add(parent.id);
+          pending.push(parent);
         }
       }
       return [...ancestorIds];
@@ -84,8 +85,8 @@ export function selectOpenAgentThreads(index: ReadonlyArray<IndexEntry>): AgentT
     .filter((entry) => isSubagent(entry) && hasPlace(entry) && !isSettledAgent(entry))
     .slice(-MAX_AGENT_THREADS);
   const agentIds = new Set(agents.map((entry) => entry.id));
-  const unsettled = index.filter(
-    (entry) => !isSubagent(entry) && entry.settledOverride !== "settled",
+  const unsettled = index.filter((entry) =>
+    isSubagent(entry) ? entry.mayBeLive : entry.settledOverride !== "settled",
   );
   return {
     agentIds: [...agentIds],

@@ -634,6 +634,24 @@ describe("buildSidebarTree", () => {
       working: ["p", "  (x)", "    y"],
     },
     {
+      name: "shows every thread of a lineage cycle moved to the top level",
+      input: {
+        active: [
+          fork("a", "b", 5, { moved: "top-level" }),
+          fork("b", "a", 4, { moved: "top-level" }),
+        ],
+      },
+      active: ["p", "  a", "  b"],
+    },
+    {
+      name: "shows what an agent's snooze took, since Snoozed has no row to wake it from",
+      input: {
+        active: [root, fork("of-agent", "agent", 1)],
+        members: [child("agent", "root", "subagent", 0, snoozedBranch)],
+      },
+      active: ["p", "  root", "    agent", "      of-agent"],
+    },
+    {
       name: "orders siblings and projects by their branch's most urgent thread, then recency",
       input: {
         active: [

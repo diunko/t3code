@@ -59,6 +59,11 @@ many unloaded turns up, so:
   cleared on completion and on "Continue with full history". The status pills show
   "Summarizing" (working icon and elapsed time) or "Summary failed". Mobile has its own status
   logic (`threadListV2.ts`), updated the same way.
+- **Notifications (web and desktop):** "Summary failed" notifies like other attention states,
+  once per attempt (keyed on the attempt's `startedAt`, so a re-failed retry notifies again).
+  "Summary ready" notifies like a completed run, from the shell's `forkCompactionCompletedAt`,
+  which the orchestrator sets only on completion, not on "Continue with full history". Both follow
+  the usual sound, in-app toast, archived and hidden-thread rules, and open the fork on click.
 - **Not done:** no unread dot on completion. Unread derives from the latest run's completion,
   and a compacting fork has no run yet. The source thread shows nothing.
 

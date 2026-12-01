@@ -4863,7 +4863,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId: command.threadId,
       providerInstanceId: projection.thread.providerInstanceId,
       occurredAt: now,
-      payload: { ...projection.thread, forkCompaction },
+      payload: {
+        ...projection.thread,
+        forkCompaction,
+        ...(command.type === "thread.fork-compaction.complete"
+          ? { forkCompactionCompletedAt: now }
+          : {}),
+      },
     });
     if (command.type === "thread.fork-compaction.resolve" && command.choice === "retry") {
       yield* Ref.update(effects, (existing) => [

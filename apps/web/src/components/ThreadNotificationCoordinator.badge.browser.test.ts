@@ -107,7 +107,13 @@ const thread = {
   hasPendingApprovals: false,
   hasPendingUserInput: false,
   session: null as { status: string } | null,
-  latestTurn: { turnId: "turn", state: "running", completedAt: null as string | null },
+  latestTurn: { turnId: "turn", state: "running", completedAt: null as string | null } as {
+    turnId: string;
+    state: string;
+    completedAt: string | null;
+  } | null,
+  forkCompaction: null as { status: "running" | "failed"; startedAt: string } | null,
+  forkCompactionCompletedAt: null as string | null,
 };
 let focused = false;
 let visibility = "visible";
@@ -135,14 +141,16 @@ function toV2ThreadShell(input: typeof thread) {
     forkedFrom: null,
     createdBy: "user",
     creationSource: "web",
-    latestRunId: latestTurn.turnId,
+    latestRunId: latestTurn?.turnId ?? null,
     activeRunId: null,
     status:
-      latestTurn.state === "completed"
-        ? "completed"
-        : latestTurn.state === "error" || input.session?.status === "error"
-          ? "failed"
-          : "running",
+      latestTurn === null
+        ? "idle"
+        : latestTurn.state === "completed"
+          ? "completed"
+          : latestTurn.state === "error" || input.session?.status === "error"
+            ? "failed"
+            : "running",
     pendingRuntimeRequest: input.hasPendingUserInput
       ? { id: "request-1", kind: "user_input", createdAt: SHELL_NOW }
       : input.hasPendingApprovals
@@ -157,9 +165,16 @@ function toV2ThreadShell(input: typeof thread) {
     updatedAt: SHELL_NOW,
     latestRunRequestedAt: SHELL_NOW,
     latestRunStartedAt: SHELL_NOW,
-    latestRunCompletedAt: latestTurn.completedAt
+    latestRunCompletedAt: latestTurn?.completedAt
       ? DateTime.makeUnsafe(latestTurn.completedAt)
       : undefined,
+    forkCompaction: input.forkCompaction && {
+      status: input.forkCompaction.status,
+      startedAt: DateTime.makeUnsafe(input.forkCompaction.startedAt),
+    },
+    ...(input.forkCompactionCompletedAt
+      ? { forkCompactionCompletedAt: DateTime.makeUnsafe(input.forkCompactionCompletedAt) }
+      : {}),
     archivedAt: input.archivedAt ? DateTime.makeUnsafe(input.archivedAt) : null,
     settledOverride: null,
     settledAt: null,
@@ -252,6 +267,33 @@ it("presents completion notifications and sound as soon as the shell completes",
   );
   expect(TestNotification.sent.map((sent) => sent.title)).toEqual(["Thread completed"]);
   expect(state.sound).toHaveBeenCalledWith("completion", expect.any(Function));
+});
+
+it("notifies each failed fork summary attempt and a finished one, not full history", async () => {
+  await using app = setup();
+  const fork = (forkCompaction: (typeof thread)["forkCompaction"], completedAt?: string) =>
+    shell({
+      latestTurn: null,
+      forkCompaction,
+      forkCompactionCompletedAt: completedAt ?? null,
+    });
+  const attempt = (startedAt: string) => ({ startedAt: `2026-09-13T07:0${startedAt}:00.000Z` });
+  state.shells.set("one", fork({ status: "running", ...attempt("1") }));
+  state.shells.set("two", fork({ status: "running", ...attempt("1") }));
+  app.start();
+  state.shells.set("one", fork({ status: "failed", ...attempt("1") }));
+  state.shells.set("one", fork({ status: "running", ...attempt("2") }));
+  state.shells.set("one", fork({ status: "failed", ...attempt("2") }));
+  state.shells.set("one", fork({ status: "running", ...attempt("3") }));
+  state.shells.set("one", fork(null, "2026-09-13T07:04:00.000Z"));
+  state.shells.set("two", fork({ status: "failed", ...attempt("1") }));
+  state.shells.set("two", fork(null));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual([
+    "Summary failed",
+    "Summary failed",
+    "Summary ready",
+    "Summary failed",
+  ]);
 });
 
 it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(

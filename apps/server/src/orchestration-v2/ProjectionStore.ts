@@ -1738,6 +1738,9 @@ export function threadShellFromProjection(
     opens: projection.thread.opens ?? null,
     titleRegeneration: projection.thread.titleRegeneration ?? null,
     forkCompaction: projection.thread.forkCompaction ?? null,
+    ...(projection.thread.forkCompactionCompletedAt === undefined
+      ? {}
+      : { forkCompactionCompletedAt: projection.thread.forkCompactionCompletedAt }),
     limitRecovery: projection.thread.limitRecovery ?? null,
     deletedAt: projection.thread.deletedAt,
   };
@@ -2005,6 +2008,9 @@ function shellFromState(input: {
     opens: input.state.thread.opens ?? null,
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
     forkCompaction: input.state.thread.forkCompaction ?? null,
+    ...(input.state.thread.forkCompactionCompletedAt === undefined
+      ? {}
+      : { forkCompactionCompletedAt: input.state.thread.forkCompactionCompletedAt }),
     limitRecovery: input.state.thread.limitRecovery ?? null,
     deletedAt: input.state.thread.deletedAt,
   };

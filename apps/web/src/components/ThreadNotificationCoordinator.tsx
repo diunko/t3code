@@ -8,6 +8,7 @@ import type { AnyRouter } from "@tanstack/react-router";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 import type { ClientSettings } from "@t3tools/contracts/settings";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import type { AtomRegistry } from "effect/reactivity";
 import {
@@ -43,6 +44,8 @@ interface NotificationState extends ThreadNotificationObservation {
   readonly subagentRequest: PendingSubagentRequest | null;
   readonly thread: EnvironmentThreadShell;
   readonly status: SidebarThreadStatus;
+  /** The completion to notify is a fork's summary, not a run. */
+  readonly summaryReady: boolean;
 }
 
 type ToastId = ReturnType<typeof toastManager.add>;
@@ -116,7 +119,7 @@ export function startThreadNotifications(
     state: NotificationState,
     kind: ThreadNotificationKind,
   ) => {
-    const { thread, status } = state;
+    const { thread, status, summaryReady } = state;
     if (
       registry
         .get(environmentThreadShells.hiddenThreadKeysAtom)
@@ -128,18 +131,23 @@ export function startThreadNotifications(
       environmentId?: string;
       threadId?: string;
     };
+    const failed = status === "failed" || status === "summary_failed";
     const title =
       kind === "completion"
-        ? "Thread completed"
-        : status === "approval"
-          ? "Approval needed"
-          : status === "limited"
-            ? "Usage limit reached"
-            : status === "failed"
-              ? "Thread failed"
-              : status === "request"
-                ? "Guest request"
-                : "Input needed";
+        ? summaryReady
+          ? "Summary ready"
+          : "Thread completed"
+        : status === "summary_failed"
+          ? "Summary failed"
+          : status === "approval"
+            ? "Approval needed"
+            : status === "limited"
+              ? "Usage limit reached"
+              : status === "failed"
+                ? "Thread failed"
+                : status === "request"
+                  ? "Guest request"
+                  : "Input needed";
     if (hasNotificationSound(mode)) {
       void playNotificationSound(kind, () =>
         hasNotificationSound(getClientSettings().notificationMode),
@@ -154,7 +162,7 @@ export function startThreadNotifications(
       const toastKey = threadKey({ environmentId, threadId: thread.id });
       const toastId: ToastId = toastManager.add({
         onRemove: (): void => forgetToast(toastKey, toastId),
-        type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
+        type: kind === "completion" ? "success" : failed ? "error" : "warning",
         title,
         description: thread.title,
         data: {
@@ -166,7 +174,7 @@ export function startThreadNotifications(
               <ShieldQuestionIcon aria-hidden className="size-4 text-warning-foreground" />
             ) : status === "limited" ? (
               <CircleAlertIcon aria-hidden className="size-4 text-warning-foreground" />
-            ) : status === "failed" ? (
+            ) : failed ? (
               <CircleAlertIcon aria-hidden className="size-4 text-destructive-foreground" />
             ) : (
               <MessageCircleQuestionIcon aria-hidden className="size-4 text-info-foreground" />
@@ -259,17 +267,32 @@ export function startThreadNotifications(
         status === "failed" ||
         status === "limited"
           ? `${thread.latestRun?.runId ?? ""}:${status}`
+          : // A fresh fork has no run; each attempt's start tells a re-failed retry apart.
+            status === "summary_failed"
+            ? `${thread.forkCompaction?.startedAt ?? ""}:${status}`
+            : null;
+      const runCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
+      const runAt =
+        status === "ready" &&
+        thread.latestRun?.status === "completed" &&
+        Number.isFinite(runCompletedAt)
+          ? runCompletedAt
           : null;
-      const completedAt = Date.parse(thread.latestRun?.completedAt ?? "");
-      const settled = status === "ready" && thread.latestRun?.status === "completed";
+      const summaryAt =
+        status === "ready" && rawThread.forkCompactionCompletedAt !== undefined
+          ? DateTime.toEpochMillis(rawThread.forkCompactionCompletedAt)
+          : null;
+      const summaryReady = summaryAt !== null && (runAt === null || summaryAt > runAt);
+      const completedAt = summaryReady ? summaryAt : runAt;
       const state = {
         raw: rawThread,
         subagentRequest,
         thread,
         status,
+        summaryReady,
         attention,
-        settled,
-        completedAt: settled && Number.isFinite(completedAt) ? completedAt : null,
+        settled: completedAt !== null,
+        completedAt,
       };
       next.set(thread.id, state);
       changed.push([prior, state]);

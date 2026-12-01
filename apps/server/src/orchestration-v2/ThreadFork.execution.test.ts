@@ -1400,6 +1400,9 @@ it.effect(
           compaction: child.contextTransfers[0]?.compaction,
           // Thread lists read this; the shell carries no transfers.
           listed: child.thread.forkCompaction?.status ?? null,
+          // Tells a finished summary from "Continue with full history", which also clears it.
+          summaryReady:
+            (yield* orchestrator.getThreadShell(childId))?.forkCompactionCompletedAt !== undefined,
           rows: child.visibleTurnItems.map((row) =>
             row.item.type === "compaction" ? `marker:${row.item.status}` : row.item.id,
           ),
@@ -1413,6 +1416,7 @@ it.effect(
         cutMessageId,
       });
       assert.equal(running.listed, "running");
+      assert.isFalse(running.summaryReady);
       // Just before the chosen message, among the inherited rows.
       assert.deepEqual(running.rows, [
         TurnItemId.make("compact-fork-first:item"),
@@ -1426,7 +1430,7 @@ it.effect(
       assert.include(String(earlyRetry.cause), "failed");
 
       yield* fail("compact-fork", "first-failure");
-      assert.deepInclude(yield* state, { listed: "failed" });
+      assert.deepInclude(yield* state, { listed: "failed", summaryReady: false });
       assert.deepInclude((yield* state).compaction, {
         status: "failed",
         strategyId: "prompt:claude-default",
@@ -1459,6 +1463,7 @@ it.effect(
       });
       const completed = yield* state;
       assert.isNull(completed.listed);
+      assert.isTrue(completed.summaryReady);
       assert.deepEqual(completed.compaction, {
         status: "completed",
         requestId: CommandId.make("retry"),
@@ -1532,6 +1537,7 @@ it.effect("continuing with the full history makes a failed compacting fork a pla
     const child = yield* orchestrator.getThreadProjection(childId);
     assert.isUndefined(child.contextTransfers[0]?.compaction);
     assert.isNull(child.thread.forkCompaction);
+    assert.isUndefined((yield* orchestrator.getThreadShell(childId))?.forkCompactionCompletedAt);
     assert.isFalse(child.visibleTurnItems.some((row) => row.item.type === "compaction"));
     assert.equal(child.contextTransfers[0]?.status, "pending");
   }).pipe(Effect.provide(forkCases[0]!.layer)),

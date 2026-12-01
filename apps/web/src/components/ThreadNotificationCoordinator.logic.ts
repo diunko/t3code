@@ -3,9 +3,9 @@ export type ThreadNotificationKind = "input" | "completion";
 export interface ThreadNotificationObservation {
   /** Run and status key while the thread needs attention, otherwise null. */
   readonly attention: string | null;
-  /** The thread is idle and its latest run completed. */
+  /** The thread is idle and its latest run, or its fork summary, completed. */
   readonly settled: boolean;
-  /** When the latest run completed, if it did. */
+  /** When that completion happened, if it did. */
   readonly completedAt: number | null;
 }
 

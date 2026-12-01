@@ -540,6 +540,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
     ),
   ),
   forkCompaction: Schema.optional(Schema.NullOr(OrchestrationV2ThreadForkCompaction)),
+  /** When the fork's summary last completed, so clients can tell it from "full history". */
+  forkCompactionCompletedAt: Schema.optional(Schema.DateTimeUtc),
   rollbackRequestId: Schema.optional(CommandId),
   rollbackFailure: Schema.optional(
     Schema.NullOr(
@@ -2239,6 +2241,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
     ),
   ),
   forkCompaction: Schema.optional(Schema.NullOr(OrchestrationV2ThreadForkCompaction)),
+  /** When the fork's summary last completed, so clients can tell it from "full history". */
+  forkCompactionCompletedAt: Schema.optional(Schema.DateTimeUtc),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
@@ -2386,6 +2390,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
     ),
   ),
   forkCompaction: Schema.optional(Schema.NullOr(OrchestrationV2ThreadForkCompactionJson)),
+  forkCompactionCompletedAt: Schema.optional(Schema.DateTimeUtcFromString),
   deletedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
 }));
 export type OrchestrationV2AppThreadJson = typeof OrchestrationV2AppThreadJson.Type;
@@ -2825,6 +2830,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
     ),
   ),
   forkCompaction: Schema.optional(Schema.NullOr(OrchestrationV2ThreadForkCompactionJson)),
+  forkCompactionCompletedAt: Schema.optional(Schema.DateTimeUtcFromString),
   deletedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
 }));
 export type OrchestrationV2ThreadShellJson = typeof OrchestrationV2ThreadShellJson.Type;

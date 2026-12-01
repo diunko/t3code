@@ -39,6 +39,18 @@ settling and un-settling a whole branch, on the Harbor Lights test threads.
 
 Then an independent review, and a look on the real dev threads.
 
+## A2. Promote
+
+1. One server command that writes both positions in one event batch, names the expected parent, and refuses
+   loops. Positions can now point at a descendant in the lineage, so every walk and every validation must
+   hold without "ancestors only".
+2. Promoted-over threads first among their siblings, derived from lineage.
+3. `↑ Promote` in the right-click and header menus. Indent hidden where it would loop.
+4. Agent reads and auto-settle follow the new positions; ghosts over a promoted chain are known.
+5. Property table over random trees and random sequences of promote, outdent and indent: no loop, one row
+   per thread, promote then promoting the old parent restores the tree.
+6. Review, together with `5ddd0e4c06`.
+
 ## B. What agents read
 
 Root, fork point, tree parent, side chats. Changes agent-visible text, so run the evals AGENTS.md names;

@@ -25,7 +25,41 @@ Top to bottom: pinned rows, the active tree, Working, Snoozed, Settled. Active, 
 - **If the tree parent is deleted, archived or not known,** the nearest existing lineage ancestor of it is
   used, otherwise top level. Past one this side doesn't hold, that is the lineage's root. The stored
   choice isn't changed.
-- **Offered on forks.** Not on roots, subagents, delegates or side chats.
+- **Offered on forks,** and Outdent on a promoted-over root. Not on subagents, delegates or side chats.
+
+### Promote
+
+T is the promoted bullet, P its tree parent, G P's tree parent or the top level.
+
+**Exactly two links change: T hangs under G, and P hangs under T.** Every other thread keeps its tree
+parent.
+
+```
+before            after promoting T
+G                 G
+  * P               * T
+    * T               * P      ← first
+      * t1              * p1
+    * p1              * t1
+  * g1              * g1
+```
+
+- **T's children stay with T; P's other children stay with P.** G's other children are untouched.
+- **Promoted-over threads come first** among T's children, the latest first, for good. No stored order:
+  a thread under something that isn't in its lineage was put there by a promote. The others follow in
+  the usual order, also when one of them needs the user.
+- **Threads outdented from P** stay at their level, right after T.
+- **Undo is promoting P:** it gives back exactly the tree before.
+- **Again and again** climbs one level each time. At the top level there's nothing to promote over.
+- **Who:** a fork, over a root or a fork, shown as a row or a ghost. Not agents or side chats, nor over
+  them. Not while T is settled, snoozed or archived: what hangs under T would go along with it.
+- **Settle and snooze follow the new tree.** If P had taken T along, T and its children come back, and P
+  stays away.
+- **Outdent** on P moves it out beside T. **Indent** is offered only where it makes no loop.
+- **If T is archived or deleted,** what hung under it returns to its place by lineage.
+- **New forks** hang under the thread they were forked from, wherever it is.
+- **Two devices:** the command names the parent it swaps with; if that's no longer T's parent, it's refused.
+- **Nothing else changes:** lineage, recency, unread state, notifications, running work.
 
 ## Sections
 
@@ -81,7 +115,7 @@ As built and approved; the mocks are in [`../mocks/`](../mocks/).
   four in one place in `index.css`. Bold only on the open thread, with a tint and an accent edge.
 - **Titles:** strong when a thread needs the user or has news, softer otherwise. Project names dim.
 - **Hover:** snooze and settle over the age. **Right-click and header menu:** `← Outdent`, `→ Indent`,
-  each with its arrow as the icon, where they apply.
+  and `↑ Promote`, each with its arrow as the icon, where they apply.
 
 | Mark | State | Dark | Light |
 |---|---|---|---|

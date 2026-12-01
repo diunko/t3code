@@ -570,15 +570,46 @@ describe("resolveSidebarTreeRowKey", () => {
 
 describe("resolveSidebarTreeMark", () => {
   it.each([
-    { status: "failed", isWoke: true, isUnread: true, mark: "failed", prominent: true },
-    { status: "working", isWoke: true, isUnread: true, mark: "working", prominent: false },
-    { status: "ready", isWoke: true, isUnread: true, mark: "woke", prominent: false },
-    { status: "ready", isWoke: false, isUnread: true, mark: "fresh", prominent: true },
-    { status: "ready", isWoke: false, isUnread: false, mark: "idle", prominent: false },
+    { kind: null, status: "failed", isWoke: true, isUnread: true, mark: "failed", prominent: true },
+    {
+      kind: null,
+      status: "working",
+      isWoke: true,
+      isUnread: true,
+      mark: "working",
+      prominent: false,
+    },
+    { kind: null, status: "ready", isWoke: true, isUnread: true, mark: "woke", prominent: false },
+    { kind: null, status: "ready", isWoke: false, isUnread: true, mark: "fresh", prominent: true },
+    { kind: null, status: "ready", isWoke: false, isUnread: false, mark: "idle", prominent: false },
+    {
+      kind: "side-chat",
+      status: "ready",
+      isWoke: false,
+      isUnread: true,
+      mark: "fresh",
+      prominent: true,
+    },
+    {
+      kind: "subagent",
+      status: "ready",
+      isWoke: false,
+      isUnread: true,
+      mark: "idle",
+      prominent: false,
+    },
+    {
+      kind: "subagent",
+      status: "input",
+      isWoke: false,
+      isUnread: true,
+      mark: "question",
+      prominent: true,
+    },
   ] as const)(
-    "$status, woke=$isWoke, unread=$isUnread is $mark",
-    ({ status, isWoke, isUnread, mark, prominent }) => {
-      expect(resolveSidebarTreeMark({ status, isWoke, isUnread })).toBe(mark);
+    "$kind $status, woke=$isWoke, unread=$isUnread is $mark",
+    ({ kind, status, isWoke, isUnread, mark, prominent }) => {
+      expect(resolveSidebarTreeMark({ kind, status, isWoke, isUnread })).toBe(mark);
       expect(isSidebarTreeMarkProminent(mark)).toBe(prominent);
     },
   );

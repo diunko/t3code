@@ -46,6 +46,8 @@ Active, Working and Settled show the same tree: project, family, member. Section
 
 A running or needs-you agent of a settled parent still shows in Working or the active tree.
 
+- **An agent's finished result is never "fresh"**: it goes to its parent. Its star stays grey and it
+  doesn't raise its family. A question, approval or failure still does.
 - **Delegate or native** is `creationSource` (`mcp` or `provider`).
 - **Context parents:** when a member's parent is in another section, the parent appears as a dim line
   without a mark. Clicking it opens the thread. It doesn't count in the section's number and has no

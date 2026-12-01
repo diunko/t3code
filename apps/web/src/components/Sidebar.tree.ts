@@ -62,13 +62,15 @@ const STATUS_MARK: Record<Exclude<SidebarThreadStatus, "ready">, SidebarTreeMark
 
 const MAX_DEPTH = 3;
 
+/** A subagent's result goes to its parent, so it is never fresh for the user. */
 export function resolveSidebarTreeMark(input: {
+  readonly kind: SidebarTreeKind | null;
   readonly status: SidebarThreadStatus;
   readonly isWoke: boolean;
   readonly isUnread: boolean;
 }): SidebarTreeMark {
   if (input.status !== "ready") return STATUS_MARK[input.status];
-  return input.isWoke ? "woke" : input.isUnread ? "fresh" : "idle";
+  return input.isWoke ? "woke" : input.isUnread && input.kind !== "subagent" ? "fresh" : "idle";
 }
 
 /** Whether a title reads at full strength: it needs an answer, or has a fresh result or a failure. */
@@ -396,6 +398,7 @@ export function buildSidebarTree<TGroup extends TreeGroup, T extends TreeThread>
     );
     const wokeAt = threadWokeAt(thread, { now });
     const mark = resolveSidebarTreeMark({
+      kind: kindOf(thread),
       status: resolveSidebarThreadStatus(thread),
       isUnread: hasUnseenCompletion({ ...thread, lastVisitedAt }),
       isWoke:

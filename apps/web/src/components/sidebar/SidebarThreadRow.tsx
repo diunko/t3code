@@ -807,7 +807,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                       : null;
   const isWokeStatus = topStatus?.icon === "woke";
   const treeKind = props.treeKind ?? null;
-  const treeMark = resolveSidebarTreeMark({ status, isWoke, isUnread });
+  const treeMark = resolveSidebarTreeMark({ kind: treeKind, status, isWoke, isUnread });
   const treeStatusLabel = topStatus?.label ?? "Idle";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({

@@ -1813,6 +1813,12 @@ const WsOrchestrationV2GetOlderSettledThreadsRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2GetAgentThreadsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.getAgentThreads, {
+  payload: OrchestrationV2RpcSchemas.getAgentThreads.input,
+  success: OrchestrationV2RpcSchemas.getAgentThreads.output,
+  error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2GetThreadProjectionRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
   {
@@ -2215,6 +2221,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetThreadTitlesRpc,
   WsOrchestrationV2GetWorktreeThreadIdsRpc,
   WsOrchestrationV2GetOlderSettledThreadsRpc,
+  WsOrchestrationV2GetAgentThreadsRpc,
   WsOrchestrationV2GetThreadProjectionRpc,
   WsOrchestrationV2LaunchThreadRpc,
   WsOrchestrationV2SubscribeShellRpc,

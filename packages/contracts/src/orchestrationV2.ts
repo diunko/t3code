@@ -2275,6 +2275,19 @@ export function isLiveSubagentShell(
 }
 
 /**
+ * Whether a subagent that is not live belongs to its parent's settled agents: settled itself,
+ * spawned by the provider, or under a settled parent. Keeping one open overrides the other two.
+ * The server and clients share this one rule; `parentSettled` is the display rule, never written.
+ */
+export function isSettledSubagentShell(
+  thread: Pick<OrchestrationV2ThreadShell, "creationSource" | "settledOverride">,
+  parentSettled: boolean,
+): boolean {
+  if (thread.settledOverride !== null) return thread.settledOverride === "settled";
+  return thread.creationSource === "provider" || parentSettled;
+}
+
+/**
  * A settled top-level thread settled before `beforeMs`. Shells that omit older settled threads
  * count every such thread, so the server and clients share this one rule.
  */
@@ -3721,6 +3734,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getThreadTitles: "orchestration.getThreadTitles",
   getWorktreeThreadIds: "orchestration.getWorktreeThreadIds",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
+  getAgentThreads: "orchestration.getAgentThreads",
   getThreadProjection: "orchestration.getThreadProjection",
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
@@ -3909,6 +3923,32 @@ export const OrchestrationV2OlderSettledThreadsPage = Schema.Struct({
 });
 export type OrchestrationV2OlderSettledThreadsPage =
   typeof OrchestrationV2OlderSettledThreadsPage.Type;
+
+/**
+ * Which finished subagents to read. Without `settled`: every open one (`isSettledSubagentShell` is
+ * false), the most recently updated ones up to a server cap. With it: the most recently updated
+ * settled ones of each parent, under every unsettled thread and the named threads.
+ */
+export const OrchestrationV2GetAgentThreadsInput = Schema.Struct({
+  settled: Schema.optionalKey(
+    Schema.Struct({
+      threadIds: Schema.Array(ThreadId),
+      perParent: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 })),
+    }),
+  ),
+});
+export type OrchestrationV2GetAgentThreadsInput = typeof OrchestrationV2GetAgentThreadsInput.Type;
+
+/**
+ * Finished subagents that a shell which omits idle ones may lack, with the ancestors it may lack
+ * too. A `settled` read counts each parent's settled subagents, sent or not.
+ */
+export const OrchestrationV2AgentThreads = Schema.Struct({
+  snapshotSequence: NonNegativeInt,
+  threads: Schema.Array(OrchestrationV2ThreadShell),
+  settledCounts: Schema.Array(Schema.Struct({ parentThreadId: ThreadId, count: NonNegativeInt })),
+});
+export type OrchestrationV2AgentThreads = typeof OrchestrationV2AgentThreads.Type;
 
 /** Active threads on a worktree path, including subagent children a shell may leave out. */
 export const OrchestrationV2WorktreeThreadIds = Schema.Struct({
@@ -4383,6 +4423,10 @@ export const OrchestrationV2RpcSchemas = {
   getOlderSettledThreads: {
     input: OrchestrationV2GetOlderSettledThreadsInput,
     output: OrchestrationV2OlderSettledThreadsPage,
+  },
+  getAgentThreads: {
+    input: OrchestrationV2GetAgentThreadsInput,
+    output: OrchestrationV2AgentThreads,
   },
   getThreadProjection: {
     input: OrchestrationV2GetThreadProjectionInput,

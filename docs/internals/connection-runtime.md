@@ -91,6 +91,14 @@ older matches. A missing shell row therefore does not prove a thread is gone:
 code that deletes data or a worktree on absence must check the family or the
 server first.
 
+The threads tree reads finished subagents (`shellAgentThreads`,
+[agent threads](../../packages/client-runtime/src/state/agentThreads.ts)) as
+_unlisted_ rows: point reads find them, but lists, counts, pickers,
+notifications and the persisted shell never see them, because those describe the
+conversations a user started. The shell stream takes no part in this. It already
+sends every change of a left-out child; only a change of its parent's settlement
+moves it without one, so that makes the client read again.
+
 The Settled count is local Settled rows, minus local rows below the cut, plus the
 server's counts
 ([older settled threads](../../packages/client-runtime/src/state/olderSettledThreads.ts)).

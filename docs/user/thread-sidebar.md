@@ -162,17 +162,27 @@ cannot drag threads, and the Working section is off. Each device keeps its own c
 ### See threads as a tree (beta)
 
 Turn on **Settings → Labs → Threads tree** on web and desktop to list each thread with its forks, its
-running subagents, and its side chats, grouped by project. Forks sit one step under the first thread
-of their family, and subagents and side chats under the thread that started them. Projects and
-families that need you come first. A mark before each title shows the thread's state: hover it to
-read which.
+subagents, and its side chats, grouped by project. Forks sit one step under the first thread of their
+family, and subagents and side chats under the thread that started them. Projects and families that
+need you come first. A mark before each title shows the thread's state: hover it to read which.
 
-A fork that starts working moves to the Working section and comes back when it is done, so one
-family can be in both places. Subagents and side chats stay with their parent. Pinned threads stay on
-top, without their family.
+The active list, Working, and Settled each show the same tree, so one family can be in several
+places. When a subagent or side chat is in another section than its parent, the parent's name shows
+above it as a dim line; select it to open the parent.
 
-Select a side chat to open it beside its parent. Settle a side chat to hide it: it moves to the
-Settled section, where you can bring it back. In this mode you cannot reorder threads by dragging.
+- A fork or subagent that starts working moves to Working and comes back when it is done.
+- A subagent that another thread delegated a task to stays in the active list until you settle it or
+  it settles automatically. A subagent that the agent started by itself goes to Settled when it
+  finishes.
+- Settling a thread takes its subagents and side chats along, and un-settling it brings them back. Its
+  forks stay. A subagent that works or needs you still shows.
+- Un-settle a subagent to keep it in the active list, even while its parent is settled.
+- A pinned thread stays on top. Its subagents and side chats stay in the list below, under its name.
+
+Settled shows the newest few subagents of each thread. Select **more** to load the rest. Finished
+subagents need a server that supports this; with an older one, only running ones show.
+
+Select a side chat to open it beside its parent. In this mode you cannot reorder threads by dragging.
 Turning it on turns off the boring sidebar. Each device keeps its own choice.
 
 ## Settle finished work

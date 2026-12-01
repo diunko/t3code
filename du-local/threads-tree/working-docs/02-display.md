@@ -27,7 +27,10 @@ ableton
 - **The whole row is clickable.** Settle and snooze appear over the age on hover. Branch and PR lines
   move to the hover card and thread details.
 - No animation: rows don't glide to a new place either, as they do in the other modes.
-- **Settled and Snoozed** keep today's rows, which show the project's icon; tree rows have none.
+- **Settled** rows have the tree look, with dim titles and the time they settled. **Snoozed** keeps
+  today's rows.
+- **Context parents** are a dim title without mark, icon or age. They are links: focusable, and
+  Ctrl- or Cmd-click opens a new tab.
 - **Small icons** (pin, unsent draft, running terminal) sit before the kind icon when they apply.
 
 ## Marks

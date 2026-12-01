@@ -50,7 +50,8 @@ A running or needs-you agent of a settled parent still shows in Working or the a
 - **Context parents:** when a member's parent is in another section, the parent appears as a dim line
   without a mark. Clicking it opens the thread. It doesn't count in the section's number and has no
   actions. Forks attach to the family's shown lead instead; they don't pull in a context parent.
-- **Settle and Keep open** use the usual hover buttons on every row, agents included. No bulk actions.
+- **Settle and Keep open** use the usual hover buttons on every row, agents included, except an agent
+  that is working. No bulk actions.
 - **Pinned:** only that thread, at the top, outside its family. Its agents and side chats show in the
   tree under it as a context parent.
 - **Nested forks** (step 3) stay with their parent.

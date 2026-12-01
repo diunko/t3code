@@ -91,6 +91,7 @@ import {
   setFileDragActive,
 } from "../Sidebar.logic";
 import {
+  canSettleSidebarTreeRow,
   followsSidebarTreeParent,
   isSidebarTreeMarkProminent,
   resolveSidebarTreeMark,
@@ -1226,9 +1227,12 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
   ) : null;
 
   if (variant === "tree") {
-    const canSettle = props.settlementSupported && treeKind !== "subagent";
-    const canSnoozeRow = showSnoozeButton && !followsSidebarTreeParent(treeKind);
+    const isSettledRow = variantAction === "unsettle";
+    const canSettle =
+      props.settlementSupported && (isSettledRow || canSettleSidebarTreeRow(thread, treeKind));
+    const canSnoozeRow = showSnoozeButton && !isSettledRow && !followsSidebarTreeParent(treeKind);
     const hasActions = canSettle || canSnoozeRow || hasUnsentDraft;
+    const settleLabel = isSettledRow ? "Un-settle thread" : "Settle thread";
     const rowIndicators =
       draftIndicator !== null || pinIndicator !== null || runningTerminalIds.length > 0 ? (
         <span className="inline-flex shrink-0 items-center gap-1 ps-1 [&_svg]:animate-none">
@@ -1320,7 +1324,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                   "min-w-0 flex-1 truncate text-start",
                   props.isActive
                     ? "font-semibold text-sidebar-foreground"
-                    : isSidebarTreeMarkProminent(treeMark)
+                    : isSidebarTreeMarkProminent(treeMark) && !isSettledRow
                       ? "text-(--threads-tree-title)"
                       : "text-(--threads-tree-title-dim)",
                   isRegeneratingTitle && "opacity-55",
@@ -1356,7 +1360,13 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                 >
                   <SidebarTreeKindGlyph kind={treeKind} />
                   <span className="w-7 text-end text-(length:--threads-tree-age-size) tabular-nums text-(--threads-tree-quiet)">
-                    <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
+                    <RelativeTimeLabel
+                      timestamp={
+                        isSettledRow
+                          ? resolveSettledThreadTimestamp(thread)
+                          : resolveThreadActivityTimestamp(thread)
+                      }
+                    />
                   </span>
                 </span>
                 {hasActions ? (
@@ -1398,16 +1408,23 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                           render={
                             <button
                               type="button"
-                              aria-label="Settle thread"
-                              onClick={handleSettleClick}
-                              onPointerDown={handleActionPointerDown}
+                              aria-label={settleLabel}
+                              onClick={isSettledRow ? handleUnsettleClick : handleSettleClick}
+                              // Agents take no part in a sweep.
+                              onPointerDown={
+                                treeKind === "subagent" ? undefined : handleActionPointerDown
+                              }
                               className="inline-flex cursor-pointer items-center px-1 text-muted-foreground hover:text-foreground"
                             />
                           }
                         >
-                          <CheckIcon className="size-3" />
+                          {isSettledRow ? (
+                            <Undo2Icon className="size-3" />
+                          ) : (
+                            <CheckIcon className="size-3" />
+                          )}
                         </TooltipTrigger>
-                        <TooltipPopup side="top">Settle thread</TooltipPopup>
+                        <TooltipPopup side="top">{settleLabel}</TooltipPopup>
                       </Tooltip>
                     ) : null}
                   </span>

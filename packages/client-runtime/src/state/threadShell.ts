@@ -205,6 +205,10 @@ export function createEnvironmentThreadShellAtoms(input: {
   readonly snapshotAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<OrchestrationV2ShellSnapshot | null>;
+  /** Rows that point reads find and no list shows; none of them is in the snapshot. */
+  readonly unlistedThreadsAtom?: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<ReadonlyArray<OrchestrationV2ThreadShell>>;
   /** Tags whose threads display lists leave out; null while the filter is off. */
   readonly hiddenThreadTagsAtom: (
     environmentId: EnvironmentId,
@@ -251,6 +255,23 @@ export function createEnvironmentThreadShellAtoms(input: {
       }
       return new Map(threads.map((thread) => [thread.id, thread] as const));
     }).pipe(Atom.withLabel(`environment-thread-index:${environmentId}`)),
+  );
+
+  const unlistedThreads = (
+    get: Atom.AtomContext,
+    environmentId: EnvironmentId,
+  ): ReadonlyArray<OrchestrationV2ThreadShell> =>
+    input.unlistedThreadsAtom === undefined
+      ? EMPTY_THREADS
+      : get(input.unlistedThreadsAtom(environmentId));
+
+  const unlistedThreadIndexAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get): ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> => {
+      const threads = unlistedThreads(get, environmentId);
+      return threads.length === 0
+        ? EMPTY_THREAD_INDEX
+        : new Map(threads.map((thread) => [thread.id, thread] as const));
+    }).pipe(Atom.withLabel(`environment-unlisted-thread-index:${environmentId}`)),
   );
 
   // Side chats by parent, built once per change for every parent's row. Without side chats
@@ -405,7 +426,10 @@ export function createEnvironmentThreadShellAtoms(input: {
   const threadShellAtomFamily = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
     return Atom.make((get) => {
-      const source = get(environmentThreadIndexAtom(ref.environmentId)).get(ref.threadId) ?? null;
+      const source =
+        get(environmentThreadIndexAtom(ref.environmentId)).get(ref.threadId) ??
+        get(unlistedThreadIndexAtom(ref.environmentId)).get(ref.threadId) ??
+        null;
       return source === null
         ? null
         : scopedThread(
@@ -613,7 +637,10 @@ export function createEnvironmentThreadShellAtoms(input: {
     const next = hiddenThreadKeys(
       environments.map((environment) => ({
         ...environment,
-        threads: get(environmentThreadsAtom(environment.environmentId)),
+        threads: [
+          ...get(environmentThreadsAtom(environment.environmentId)),
+          ...unlistedThreads(get, environment.environmentId),
+        ],
       })),
     );
     if (
@@ -625,6 +652,26 @@ export function createEnvironmentThreadShellAtoms(input: {
     previousHiddenThreadKeys = next;
     return next;
   }).pipe(Atom.withLabel("environment-hidden-thread-keys"));
+
+  let previousUnlistedThreadShells = EMPTY_THREAD_SHELLS;
+  const unlistedThreadShellsAtom = Atom.make((get) => {
+    const next: EnvironmentThreadShell[] = [];
+    for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
+      const unlisted = unlistedThreads(get, environmentId);
+      if (unlisted.length === 0) continue;
+      const hidden = get(hiddenThreadKeysAtom);
+      const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
+      for (const thread of unlisted) {
+        if (hidden.has(threadKey({ environmentId, threadId: thread.id }))) continue;
+        next.push(scopedThread(environmentId, thread, subagentRequests));
+      }
+    }
+    if (arrayElementsEqual(previousUnlistedThreadShells, next)) {
+      return previousUnlistedThreadShells;
+    }
+    previousUnlistedThreadShells = next;
+    return next;
+  }).pipe(Atom.withLabel("environment-unlisted-thread-shell-list"));
 
   const anyEnvironmentHidingAtom = Atom.make((get) =>
     Array.from(enabledEnvironmentIds(get(input.catalogValueAtom))).some(
@@ -721,6 +768,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     environmentThreadRefsByProjectAtom,
     threadRefsAtom,
     threadShellsAtom,
+    unlistedThreadShellsAtom,
     visibleThreadShellsAtom,
     hiddenThreadKeysAtom,
     anyEnvironmentHidingAtom,

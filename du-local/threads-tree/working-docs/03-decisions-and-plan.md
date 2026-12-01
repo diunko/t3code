@@ -18,6 +18,17 @@
 11. **Agents (2026-12-01):** delegates stay in the tree until settled; native subagents go to Settled when
     finished; working ones go to Working. Settled mirrors Working, with dim context parents.
 12. **Settling a parent takes its agents and side chats along** (display only). Forks stay.
+13. **Choices made while building step 2, not yet confirmed (2026-12-01):**
+    - A snoozed parent hides its finished agents and side chats; working and needs-you agents show.
+    - A settled parent's side chat shows in the active tree while it asks, in Working while it works,
+      and in the active tree once un-settled, like an agent.
+    - "Settled parent" is a thread that is settled, or goes with one. A delegate under a finished
+      native agent stays in the active tree, with that agent as context.
+    - When a context parent is the family's root, the family's forks attach to it.
+    - Working's number counts agents and side chats. Settled's is today's: threads and settled side
+      chats, not agents.
+    - A context parent in Settled brings its family in; the shelf's paging counts only settled threads.
+    - "N more" stays open until Settled is collapsed.
 
 ## Facts found in the code
 
@@ -26,8 +37,18 @@
 
 - **The sidebar list isn't virtualized.** Rows are memoized with `content-visibility: auto`. Grouping
   must be one pure pass, and unchanged rows must not re-render.
-- **Idle subagents aren't sent to clients**, unless they have subagents of their own
-  (`omitIdleSubagentShellsWith` in `ShellStream.ts`). So there's no "done" mark.
+- **Idle subagents aren't in the shell snapshot**, unless they have subagents of their own
+  (`omitIdleSubagentShellsWith` in `ShellStream.ts`). The shell stream does send every later change of
+  one, so a client holds what it saw change. The tree reads the rest with `getAgentThreads`: the open
+  ones always, the settled ones while Settled is expanded.
+- **Those rows are "unlisted"** (`threadFamilies.unlistedThreadsAtom`): point reads find them, so a row's
+  actions work; no list, count, picker, notification or cache sees them.
+- **A read goes stale** when a thread's settlement changes or an old thread comes back, since agents
+  below it may open without a change of their own (`staleAgentThreadReads`).
+- **`delegatedUnderParent` uses `threadKey`, not `scopedThreadKey`.** Step 1 mixed them up, so tasks
+  delegated to a linked environment had no row.
+- **Settle and un-settle have no lineage rule** on the server or in the client's commands. Settling
+  detaches only that thread's own provider session binding.
 - **Hidden threads:** `isSidebarHiddenThread` / `isListedThreadLineage` hide subagents and side chats,
   and `resolveSidebarRowThreadId` maps an open one to its listed ancestor. The tree needs its own rule.
 - **Agents' thread list** returns parent and relationship, not root or fork point, and drops side chats.

@@ -59,7 +59,10 @@ import {
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
-import type { OlderSettledScope } from "@t3tools/client-runtime/state/threads";
+import {
+  SETTLED_AGENTS_PER_PARENT,
+  type OlderSettledScope,
+} from "@t3tools/client-runtime/state/threads";
 
 import {
   CheckIcon,
@@ -159,6 +162,11 @@ import { environmentPresentations } from "../state/presentation";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { environmentProjects } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
+import {
+  useOpenAgentThreads,
+  useSettledAgentThreads,
+  useUnlistedThreadShells,
+} from "../state/agentThreads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -220,12 +228,16 @@ import {
 } from "./Sidebar.logic";
 import {
   buildSidebarTree,
+  canSettleSidebarTreeRow,
   followsSidebarTreeParent,
-  isSidebarTreeSubagentShown,
   resolveSidebarTreeRowKey,
+  sidebarTreeContextId,
   sidebarTreeKind,
+  sidebarTreeThreadRows,
+  type SidebarTreePlace,
   type SidebarTreeProject,
   type SidebarTreeRow,
+  type SidebarTreeSection,
 } from "./Sidebar.tree";
 import {
   createSidebarCollisionDetection,
@@ -280,6 +292,7 @@ import {
   SidebarProjectFolderHeader,
   sidebarFolderRowId,
 } from "./sidebar/SidebarProjectFolderHeader";
+import { SidebarTreeContextLine, SidebarTreeMoreLine } from "./sidebar/SidebarTreeLines";
 import { SidebarTreeProjectHeader } from "./sidebar/SidebarTreeProjectHeader";
 import {
   SidebarDragBoundary,
@@ -386,6 +399,8 @@ function threadShellKey(thread: Pick<SidebarThreadSummary, "environmentId" | "id
   return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
 }
 
+const NO_PARENTS: ReadonlySet<string> = new Set();
+const NO_ENVIRONMENTS: ReadonlyArray<EnvironmentId> = [];
 const NO_DRAGGED_ORDER: readonly string[] = [];
 const NO_DRAGGED_ORDERS: {
   readonly settledOrder: readonly string[];
@@ -432,9 +447,11 @@ function routeTreeRowOnly(
   projects: ReadonlyArray<SidebarTreeProject<SidebarProjectSnapshot, EnvironmentThreadShell>>,
   routeRowKey: string | null,
 ) {
-  return projects.flatMap(({ group, rows }) => {
-    const row = rows.find((candidate) => candidate.key === routeRowKey);
-    return row === undefined ? [] : [{ group, rows: [{ ...row, depth: 0, parentKey: null }] }];
+  return projects.flatMap((project) => {
+    const row = sidebarTreeThreadRows([project]).find(({ key }) => key === routeRowKey);
+    return row === undefined
+      ? []
+      : [{ group: project.group, rows: [{ ...row, depth: 0, parentKey: null }] }];
   });
 }
 
@@ -552,6 +569,23 @@ function useSidebarThreads(input: {
   const renderedSettledThreads = settledShelfExpanded
     ? visibleSettledThreads
     : routeThreadOnly(visibleSettledThreads, routeRowThreadKey);
+  const [expandedAgentParents, setExpandedAgentParents] = useState(NO_PARENTS);
+  const agentEnvironmentIds =
+    treeGroups === null ? NO_ENVIRONMENTS : resolveAgentEnvironmentIds(serverConfigs);
+  useOpenAgentThreads(agentEnvironmentIds);
+  const settledAgents = useSettledAgentThreads({
+    scopes: settledShelfExpanded
+      ? agentEnvironmentIds.map((environmentId) => ({
+          environmentId,
+          settledUnder: renderedSettledThreads.flatMap((thread) =>
+            thread.environmentId === environmentId ? [thread.id] : [],
+          ),
+        }))
+      : [],
+    expandedParents:
+      settledShelfExpanded && treeGroups !== null ? expandedAgentParents : NO_PARENTS,
+  });
+  const unlisted = useUnlistedThreadShells(treeGroups !== null);
   const visibleSnoozedThreads = snoozedShelfExpanded
     ? snoozedThreads
     : routeThreadOnly(snoozedThreads, routeRowThreadKey);
@@ -578,18 +612,39 @@ function useSidebarThreads(input: {
               : EMPTY_THREADS,
           };
         });
+  const treeThreads = unlisted.length === 0 ? threads : [...threads, ...unlisted];
   const tree =
     treeGroups === null
       ? null
       : buildSidebarTree({
-          sections: { active: activeThreads, working: workingThreads },
-          members: partition.treeMembers,
-          threads,
+          sections: {
+            active: activeThreads,
+            working: workingThreads,
+            settled: renderedSettledThreads,
+          },
+          places: resolveTreePlaces(
+            partition,
+            filterSidebarV2VisibleThreads(unlisted, scopedProjectKeys, delegatedUnderParent),
+          ),
+          members: [
+            ...partition.treeMembers,
+            ...unlisted.filter((thread) =>
+              followsSidebarTreeParent(sidebarTreeKind(thread, delegatedUnderParent)),
+            ),
+          ],
+          threads: treeThreads,
           groups: treeGroups,
           delegatedUnderParent,
+          agentEnvironmentIds: new Set(agentEnvironmentIds),
+          workingShelfEnabled,
+          settledAgentCounts: settledAgents.counts,
+          settledAgentLimit: SETTLED_AGENTS_PER_PARENT,
+          expandedParents: expandedAgentParents,
           localLastVisitedAtById: treeLocalVisits,
           now: partition.snoozeNow,
         });
+  const workingCount =
+    tree === null ? workingThreads.length : sidebarTreeThreadRows(tree.working).length;
   const visibleTree =
     tree === null
       ? null
@@ -598,13 +653,17 @@ function useSidebarThreads(input: {
           working: workingShelfExpanded
             ? tree.working
             : routeTreeRowOnly(tree.working, routeRowThreadKey),
+          settled: settledShelfExpanded
+            ? tree.settled
+            : routeTreeRowOnly(tree.settled, routeRowThreadKey),
         };
   const treeRows =
     visibleTree === null
       ? null
       : {
-          active: visibleTree.active.flatMap((project) => project.rows),
-          working: visibleTree.working.flatMap((project) => project.rows),
+          active: sidebarTreeThreadRows(visibleTree.active),
+          working: sidebarTreeThreadRows(visibleTree.working),
+          settled: sidebarTreeThreadRows(visibleTree.settled),
         };
   const orderedThreads = [
     ...pinnedThreads,
@@ -615,7 +674,7 @@ function useSidebarThreads(input: {
         : projectFolders.flatMap((folder) => folder.threads)),
     ...(treeRows === null ? visibleWorkingThreads : treeRows.working.map((row) => row.thread)),
     ...visibleSnoozedThreads,
-    ...renderedSettledThreads,
+    ...(treeRows === null ? renderedSettledThreads : treeRows.settled.map((row) => row.thread)),
   ];
   const sectionByThreadKey = new Map<string, SidebarSection>();
   for (const [list, section] of [
@@ -629,6 +688,7 @@ function useSidebarThreads(input: {
   }
   for (const row of treeRows?.active ?? []) sectionByThreadKey.set(row.key, "active");
   for (const row of treeRows?.working ?? []) sectionByThreadKey.set(row.key, "working");
+  for (const row of treeRows?.settled ?? []) sectionByThreadKey.set(row.key, "settled");
   const threadByKey = new Map(
     orderedThreads.map((thread) => [threadShellKey(thread), thread] as const),
   );
@@ -653,7 +713,17 @@ function useSidebarThreads(input: {
         count: current.count + SETTLED_TAIL_PAGE_COUNT,
       })),
     settledShelfExpanded,
-    toggleSettledShelf: () => setSettledShelfExpanded((value) => !value),
+    toggleSettledShelf: () => {
+      setSettledShelfExpanded((value) => !value);
+      setExpandedAgentParents(NO_PARENTS);
+    },
+    workingCount,
+    settledAgentReads: settledAgents.expandedReads,
+    showSettledAgents: (parentRef: ScopedThreadRef) => {
+      const key = scopedThreadKey(parentRef);
+      if (expandedAgentParents.has(key)) settledAgents.retry(parentRef);
+      else setExpandedAgentParents(new Set(expandedAgentParents).add(key));
+    },
     snoozedShelfExpanded,
     toggleSnoozedShelf: () => setSnoozedShelfExpanded((value) => !value),
     workingShelfExpanded,
@@ -665,7 +735,7 @@ function useSidebarThreads(input: {
         ? routeRowThreadKey
         : (resolveSidebarTreeRowKey({
             threadKey: routeThreadKey,
-            threads,
+            threads: treeThreads,
             rowKeys: new Set(threadByKey.keys()),
             delegatedUnderParent,
           }) ?? routeRowThreadKey),
@@ -679,7 +749,10 @@ function useSidebarThreads(input: {
     visibleWorkingThreads,
     orderedThreadKeys: orderedThreads.map(threadShellKey),
     threadByKey,
-    settledThreadKeys: new Set(settledThreads.map(threadShellKey)),
+    settledThreadKeys: new Set([
+      ...settledThreads.map(threadShellKey),
+      ...(treeRows?.settled ?? []).map((row) => row.key),
+    ]),
     snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
     sectionByThreadKey,
     pinnedKeys: pinnedThreads.map(threadShellKey),
@@ -763,7 +836,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     const kind = sidebarTreeKind(thread, delegatedUnderParent);
     if (!followsSidebarTreeParent(kind) || thread.archivedAt !== null) continue;
     if (kind === "subagent") {
-      if (isSidebarTreeSubagentShown(thread)) treeMembers.push(thread);
+      treeMembers.push(thread);
       continue;
     }
     // A parked side chat joins its shelf, the way back from settling it.
@@ -818,6 +891,35 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     treeMembers,
     snoozeNow: preciseNow,
   };
+}
+
+/** The environments that serve their finished agents. */
+function resolveAgentEnvironmentIds(
+  serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>,
+): ReadonlyArray<EnvironmentId> {
+  return [...serverConfigs].flatMap(([environmentId, config]) =>
+    config.shellAgentThreads === true ? [environmentId] : [],
+  );
+}
+
+/** Where each listed thread is, for the agents and side chats that go with it. */
+function resolveTreePlaces(
+  partition: ReturnType<typeof partitionSidebarThreads>,
+  unlisted: readonly EnvironmentThreadShell[],
+): ReadonlyMap<string, SidebarTreePlace> {
+  const places = new Map<string, SidebarTreePlace>();
+  // Only a settled thread that its shelf has not loaded comes unlisted, above an agent kept open.
+  for (const thread of unlisted) places.set(threadShellKey(thread), "settled");
+  for (const [threads, place] of [
+    [partition.pinnedThreads, "pinned"],
+    [partition.activeThreads, "active"],
+    [partition.workingThreads, "working"],
+    [partition.snoozedThreads, "snoozed"],
+    [partition.settledThreads, "settled"],
+  ] as const) {
+    for (const thread of threads) places.set(threadShellKey(thread), place);
+  }
+  return places;
 }
 
 /** The sidebar's scope per environment: the scoped projects there, or every project. */
@@ -1423,6 +1525,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     toggleSnoozedShelf,
     workingShelfExpanded,
     toggleWorkingShelf,
+    workingCount,
+    settledAgentReads,
+    showSettledAgents,
     tree,
     activeRowThreadKey,
     projectFolders,
@@ -1559,10 +1664,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   // A side chat opens in its tab beside its parent.
   const openTreeSideChat = (threadRef: ScopedThreadRef): ScopedThreadRef | null => {
-    if (treeMemberKind(scopedThreadKey(threadRef)) !== "side-chat") return null;
-    const sideChat = readThreadShell(threadRef);
-    const parentId = sideChat?.lineage.parentThreadId ?? null;
-    if (sideChat === null || parentId === null) return null;
+    const sideChat = threadsTreeEnabled ? readThreadShell(threadRef) : null;
+    if (sideChat?.lineage.sideChat !== true) return null;
+    const parentId = sideChat.lineage.parentThreadId;
+    if (parentId === null) return null;
     const parentRef = scopeThreadRef(threadRef.environmentId, parentId);
     if (readThreadShell(parentRef) === null) return null;
     return openSideChatTab(parentRef, sideChat) ? parentRef : null;
@@ -2086,11 +2191,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     items.push(...pinnedRows);
     items.push({ kind: "marker", marker: "pinned-divider" });
     const treeRowsOf = (projects: NonNullable<typeof tree>["active"]) =>
-      projects.flatMap((project) => project.rows.map((row) => row.thread));
+      sidebarTreeThreadRows(projects).map((row) => row.thread);
     const activeRows = rowsOf(tree === null ? activeThreads : treeRowsOf(tree.active), "active");
     items.push({ kind: "marker", marker: "active-placeholder" });
     items.push(...activeRows);
-    if (workingThreads.length > 0) {
+    if (workingCount > 0) {
       items.push({ kind: "marker", marker: "working-header" });
       items.push(
         ...rowsOf(tree === null ? visibleWorkingThreads : treeRowsOf(tree.working), "working"),
@@ -2101,7 +2206,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       items.push(...rowsOf(visibleSnoozedThreads, "snoozed"));
     }
     items.push({ kind: "marker", marker: "settled-header" });
-    const settledRows = rowsOf(renderedSettledThreads, "settled");
+    const settledRows = rowsOf(
+      tree === null ? renderedSettledThreads : treeRowsOf(tree.settled),
+      "settled",
+    );
     items.push({ kind: "marker", marker: "settled-placeholder" });
     items.push(...settledRows);
     return items;
@@ -2753,7 +2861,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const isSettled = settledThreadKeysRef.current.has(threadKey);
         const isSnoozed = snoozedThreadKeysRef.current.has(threadKey);
         const isPinned = thread.pinnedAt != null;
-        // A subagent or side chat stays with its parent; only a side chat can settle on its own.
+        // A subagent or side chat stays with its parent.
         const memberKind = treeMemberKind(threadKey);
         const snoozePresets = resolveSnoozePresets(
           new Date(),
@@ -2796,7 +2904,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               ),
               canTurnIntoProject: canTurnThreadIntoProject(threadRef),
               supports: {
-                settlement: configLoaded && memberKind !== "subagent",
+                settlement:
+                  configLoaded && (isSettled || canSettleSidebarTreeRow(thread, memberKind)),
                 autoSettleOptOut: supportsAutoSettleOptOut && memberKind === null,
                 snooze: configLoaded && (memberKind === null || isSnoozed),
                 pinning: configLoaded && memberKind === null,
@@ -3494,11 +3603,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           ? folderRowsMultiline
                             ? "folder-multiline"
                             : "folder"
-                          : isCard
-                            ? threadsTreeEnabled
-                              ? "tree"
-                              : "card"
-                            : "slim";
+                          : threadsTreeEnabled && section !== "snoozed"
+                            ? "tree"
+                            : isCard
+                              ? "card"
+                              : "slim";
                         const treeKind =
                           rowVariant === "tree"
                             ? sidebarTreeKind(thread, delegatedUnderParent)
@@ -3611,7 +3720,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           />
                         );
                       };
-                      const pushTreeProjects = (section: "active" | "working") => {
+                      const pushTreeProjects = (section: SidebarTreeSection) => {
+                        const shelfParent = section === "active" ? undefined : `shelf:${section}`;
                         for (const project of tree?.[section] ?? []) {
                           items.push(
                             <SidebarTreeProjectHeader
@@ -3620,7 +3730,35 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             />,
                           );
                           for (const row of project.rows) {
-                            items.push(renderThreadRow(row.thread, section, undefined, row));
+                            if (row.type === "more") {
+                              const id = `more:${row.parentKey}`;
+                              const read = settledAgentReads.get(scopedThreadKey(row.parentRef));
+                              items.push(
+                                <SidebarTreeMoreLine
+                                  key={id}
+                                  id={id}
+                                  depth={row.depth}
+                                  count={row.count}
+                                  navigationParent={row.parentKey}
+                                  state={read === "settled" ? undefined : read}
+                                  onShow={() => showSettledAgents(row.parentRef)}
+                                />,
+                              );
+                            } else if (row.isContext) {
+                              const id = sidebarTreeContextId(section, row.key);
+                              items.push(
+                                <SidebarTreeContextLine
+                                  key={id}
+                                  id={id}
+                                  thread={row.thread}
+                                  depth={row.depth}
+                                  navigationParent={row.parentKey ?? shelfParent}
+                                  onOpen={navigateToThread}
+                                />,
+                              );
+                            } else {
+                              items.push(renderThreadRow(row.thread, section, undefined, row));
+                            }
                           }
                         }
                       };
@@ -3643,7 +3781,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           // So does the tree, under its project headers.
                           if (
                             tree !== null &&
-                            (item.section === "active" || item.section === "working")
+                            (item.section === "active" ||
+                              item.section === "working" ||
+                              item.section === "settled")
                           ) {
                             continue;
                           }
@@ -3724,7 +3864,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 marker="working-header"
                                 className="mt-auto"
                                 label="Working"
-                                count={workingThreads.length}
+                                count={workingCount}
                                 toggle={{
                                   expanded: workingShelfExpanded,
                                   onToggle: toggleWorkingShelf,
@@ -3738,7 +3878,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               <SidebarSectionHeader
                                 key="snoozed-shelf-header"
                                 marker="snoozed-header"
-                                className={cn(workingThreads.length === 0 && "mt-auto")}
+                                className={cn(workingCount === 0 && "mt-auto")}
                                 label="Snoozed"
                                 count={snoozedThreads.length}
                                 toggle={{
@@ -3754,7 +3894,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 key="settled-shelf-header"
                                 marker="settled-header"
                                 className={cn(
-                                  workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
+                                  workingCount + snoozedThreads.length === 0 && "mt-auto",
                                 )}
                                 label="Settled"
                                 count={settledCount}
@@ -3784,6 +3924,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 isDropTarget={dragTargetSection === "settled"}
                               />,
                             );
+                            pushTreeProjects("settled");
                             break;
                         }
                       }

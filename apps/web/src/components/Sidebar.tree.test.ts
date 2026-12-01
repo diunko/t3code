@@ -1,11 +1,13 @@
 import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadFixture } from "../test-fixtures";
 import type { Thread } from "../types";
 import {
   buildSidebarTree,
+  type SidebarTreePlace,
   isSidebarTreeMarkProminent,
   resolveSidebarTreeMark,
   resolveSidebarTreeRowKey,
@@ -25,6 +27,10 @@ type Spec = {
   /** Hour of the latest message. */
   readonly at?: number;
   readonly state?: "input" | "failed" | "running" | "unread";
+  /** A subagent spawned by its provider; others are delegates. */
+  readonly native?: true;
+  readonly live?: true;
+  readonly override?: "settled" | "active";
   readonly overrides?: Partial<Thread>;
 };
 
@@ -43,7 +49,7 @@ const atHour = (hour: number) => `2026-01-01T${String(hour).padStart(2, "0")}:00
 
 function thread(spec: Spec): Thread {
   const at = atHour(spec.at ?? 0);
-  return makeThreadFixture({
+  const shell = makeThreadFixture({
     id: ThreadId.make(spec.id),
     environmentId: spec.environmentId ?? local,
     projectId: ProjectId.make(spec.project ?? "p"),
@@ -72,8 +78,17 @@ function thread(spec: Spec): Thread {
           },
         }
       : {}),
+    settledOverride: spec.override ?? null,
     ...spec.overrides,
   });
+  return {
+    ...shell,
+    source: {
+      ...shell.source,
+      creationSource: spec.native ? "provider" : spec.kind === "subagent" ? "mcp" : "web",
+      ...(spec.live ? { activityRunStatus: "running" as const } : {}),
+    },
+  };
 }
 
 const groups = [
@@ -95,30 +110,79 @@ const groups = [
   },
 ];
 
-/** Renders a section as its project names and indented thread ids. */
+/** Renders a section as its project names and indented thread ids; context is in parentheses. */
 function outline(projects: ReturnType<typeof build>["active"]): string[] {
   return projects.flatMap(({ group, rows }) => [
     group?.projectKey ?? "unknown",
-    ...rows.map((row) => `${"  ".repeat(row.depth + 1)}${row.thread.id}`),
+    ...rows.map((row) => {
+      const indent = "  ".repeat(row.depth + 1);
+      if (row.type === "more") return `${indent}+${row.count}`;
+      return row.isContext ? `${indent}(${row.thread.id})` : `${indent}${row.thread.id}`;
+    }),
   ]);
 }
 
-function build(input: {
+const keyFor = (id: string, environmentId = local) =>
+  scopedThreadKey(scopeThreadRef(environmentId, ThreadId.make(id)));
+
+type BuildInput = {
   readonly active?: readonly Spec[];
   readonly working?: readonly Spec[];
+  readonly settled?: readonly Spec[];
+  /** Settled threads that the shelf does not show yet. */
+  readonly settledUnshown?: readonly Spec[];
+  readonly pinned?: readonly Spec[];
+  readonly snoozed?: readonly Spec[];
   readonly members?: readonly Spec[];
   readonly elsewhere?: readonly Spec[];
   readonly delegatedUnderParent?: ReadonlySet<string>;
-}) {
+  readonly agentEnvironmentIds?: ReadonlySet<EnvironmentId>;
+  readonly settledAgentCounts?: Readonly<Record<string, number>>;
+  readonly expanded?: readonly string[];
+};
+
+function build(input: BuildInput) {
   const active = (input.active ?? []).map(thread);
   const working = (input.working ?? []).map(thread);
+  const settled = (input.settled ?? []).map(thread);
+  const settledUnshown = (input.settledUnshown ?? []).map(thread);
+  const pinned = (input.pinned ?? []).map(thread);
+  const snoozed = (input.snoozed ?? []).map(thread);
   const members = (input.members ?? []).map(thread);
+  const places = new Map<string, SidebarTreePlace>();
+  for (const [threads, place] of [
+    [active, "active"],
+    [working, "working"],
+    [settled, "settled"],
+    [settledUnshown, "settled"],
+    [pinned, "pinned"],
+    [snoozed, "snoozed"],
+  ] as const) {
+    for (const { environmentId, id } of threads) places.set(keyFor(id, environmentId), place);
+  }
   return buildSidebarTree({
-    sections: { active, working },
+    sections: { active, working, settled },
+    places,
     members,
-    threads: [...active, ...working, ...members, ...(input.elsewhere ?? []).map(thread)],
+    threads: [
+      ...active,
+      ...working,
+      ...settled,
+      ...settledUnshown,
+      ...pinned,
+      ...snoozed,
+      ...members,
+      ...(input.elsewhere ?? []).map(thread),
+    ],
     groups,
     delegatedUnderParent: input.delegatedUnderParent ?? none,
+    agentEnvironmentIds: input.agentEnvironmentIds ?? new Set([local, remote]),
+    workingShelfEnabled: true,
+    settledAgentCounts: new Map(
+      Object.entries(input.settledAgentCounts ?? {}).map(([id, count]) => [keyFor(id), count]),
+    ),
+    settledAgentLimit: 2,
+    expandedParents: new Set((input.expanded ?? []).map((id) => keyFor(id))),
     localLastVisitedAtById: {},
     now: atHour(23),
   });
@@ -144,9 +208,10 @@ describe("buildSidebarTree", () => {
 
   it.each<{
     readonly name: string;
-    readonly input: Parameters<typeof build>[0];
-    readonly active: readonly string[];
+    readonly input: BuildInput;
+    readonly active?: readonly string[];
     readonly working?: readonly string[];
+    readonly settled?: readonly string[];
   }>([
     {
       name: "puts every fork one step under the lead, newest first, however deep its history",
@@ -167,14 +232,14 @@ describe("buildSidebarTree", () => {
       active: ["p", "  root", "    chat", "    fork", "      s1", "        s2", "        s3"],
     },
     {
-      name: "splits a family across sections and takes members to their parent's section",
+      name: "splits a family across sections and takes side chats to their parent's section",
       input: {
         active: [root],
         working: [fork("busy", "root", 2)],
-        members: [child("chat", "root", "side-chat"), child("agent", "busy", "subagent")],
+        members: [child("chat", "root", "side-chat"), child("aside", "busy", "side-chat")],
       },
       active: ["p", "  root", "    chat"],
-      working: ["p", "  busy", "    agent"],
+      working: ["p", "  busy", "    aside"],
     },
     {
       name: "shows the most recent member as lead while the root is elsewhere",
@@ -185,33 +250,178 @@ describe("buildSidebarTree", () => {
       active: ["p", "  b", "    c", "    a"],
     },
     {
-      name: "leaves members out with a parent that has no row in these sections",
-      input: {
-        active: [fork("fork", "root", 2)],
-        members: [child("chat", "root", "side-chat"), child("agent", "chat", "subagent")],
-        elsewhere: [{ ...root, overrides: { pinnedAt: atHour(1) } }],
-      },
-      active: ["p", "  fork"],
-    },
-    {
-      name: "leaves a settled side chat's subagents out",
+      name: "keeps a delegate with its parent and sends a finished native agent to Settled",
       input: {
         active: [root],
-        members: [child("agent", "chat", "subagent")],
-        elsewhere: [
-          child("chat", "root", "side-chat", 0, { overrides: { settledOverride: "settled" } }),
+        members: [
+          child("delegate", "root", "subagent", 2),
+          child("native", "root", "subagent", 3, { native: true }),
         ],
       },
-      active: ["p", "  root"],
+      active: ["p", "  root", "    delegate"],
+      settled: ["p", "  (root)", "    native"],
     },
     {
-      name: "attaches past an idle subagent and past a thread this client does not hold",
+      name: "sends any working agent to Working and any that asks to the active tree",
       input: {
         active: [root],
-        members: [child("under-idle", "idle", "subagent", 2), child("lost", "gone", "subagent")],
-        elsewhere: [child("idle", "root", "subagent")],
+        members: [
+          child("delegate", "root", "subagent", 2, { live: true }),
+          child("native", "root", "subagent", 3, { native: true, live: true }),
+          child("asking", "root", "subagent", 4, { native: true, live: true, state: "input" }),
+        ],
       },
-      active: ["p", "  root", "    under-idle", "    lost"],
+      active: ["p", "  root", "    asking"],
+      working: ["p", "  (root)", "    native", "    delegate"],
+    },
+    {
+      name: "takes a settled parent's agents and side chats along, but not its forks",
+      input: {
+        active: [fork("fork", "root", 5)],
+        settled: [{ ...root, override: "settled" }],
+        members: [
+          child("delegate", "root", "subagent", 3),
+          child("nested", "delegate", "subagent", 2),
+          child("chat", "root", "side-chat", 1),
+        ],
+      },
+      active: ["p", "  fork"],
+      settled: ["p", "  root", "    delegate", "      nested", "    chat"],
+    },
+    {
+      name: "shows a settled parent's kept-open, working and asking members where they belong",
+      input: {
+        active: [fork("fork", "root", 5)],
+        settled: [{ ...root, override: "settled" }],
+        members: [
+          child("kept", "root", "subagent", 4, { override: "active" }),
+          child("under-kept", "kept", "subagent", 3),
+          child("busy", "root", "subagent", 2, { live: true }),
+          child("asking", "root", "subagent", 1, { live: true, state: "input" }),
+          child("asking-chat", "root", "side-chat", 0, { state: "input" }),
+        ],
+      },
+      active: [
+        "p",
+        "  (root)",
+        "    fork",
+        "    kept",
+        "      under-kept",
+        "    asking",
+        "    asking-chat",
+      ],
+      working: ["p", "  (root)", "    busy"],
+      settled: ["p", "  root"],
+    },
+    {
+      name: "shows every ancestor between a member and its place as context",
+      input: {
+        active: [root],
+        members: [
+          child("settled", "root", "subagent", 2, { override: "settled" }),
+          child("kept", "settled", "subagent", 1, { override: "active" }),
+          child("lost", "gone", "subagent"),
+        ],
+      },
+      active: ["p", "  root", "    (settled)", "      kept", "    lost"],
+      settled: ["p", "  (root)", "    settled"],
+    },
+    {
+      name: "shows a pinned thread's agents and side chats under it as context, not its forks",
+      input: {
+        active: [fork("fork", "root", 9)],
+        pinned: [root, { id: "quiet" }],
+        members: [
+          child("delegate", "root", "subagent", 2),
+          child("chat", "root", "side-chat", 1),
+          child("native", "root", "subagent", 1, { native: true }),
+        ],
+      },
+      active: ["p", "  (root)", "    fork", "    delegate", "    chat"],
+      settled: ["p", "  (root)", "    native"],
+    },
+    {
+      name: "hides a snoozed thread's finished members and shows its live ones",
+      input: {
+        snoozed: [root],
+        members: [
+          child("delegate", "root", "subagent"),
+          child("chat", "root", "side-chat"),
+          child("busy", "root", "subagent", 0, { live: true }),
+        ],
+      },
+      working: ["p", "  (root)", "    busy"],
+    },
+    {
+      name: "brings no agents for a settled thread its shelf does not show, except open ones",
+      input: {
+        settledUnshown: [{ ...root, override: "settled" }],
+        members: [
+          child("settled", "root", "subagent"),
+          child("kept", "root", "subagent", 0, { override: "active" }),
+        ],
+      },
+      active: ["p", "  (root)", "    kept"],
+    },
+    {
+      name: "keeps a settled side chat's own row, and its agents under it",
+      input: {
+        active: [root],
+        settled: [child("chat", "root", "side-chat", 1, { override: "settled" })],
+        members: [child("agent", "chat", "subagent")],
+      },
+      active: ["p", "  root"],
+      settled: ["p", "  (root)", "    chat", "      agent"],
+    },
+    {
+      name: "limits each parent's settled agents, newest first, and counts the rest",
+      input: {
+        settled: [
+          { ...root, override: "settled" },
+          { id: "other", override: "settled" },
+        ],
+        members: [1, 2, 3].flatMap((at) => [
+          child(`r${at}`, "root", "subagent", at),
+          { ...child(`o${at}`, "other", "subagent", at), root: "other" },
+        ]),
+        settledAgentCounts: { root: 10 },
+        expanded: ["other"],
+      },
+      settled: [
+        "p",
+        "  root",
+        "    r3",
+        "    r2",
+        "    +8",
+        "  other",
+        "    o3",
+        "    o2",
+        "    o1",
+      ],
+    },
+    {
+      name: "orders Settled by settle time, whatever the state",
+      input: {
+        settled: [
+          { id: "old", at: 1, override: "settled", state: "failed" },
+          { id: "new", at: 2, override: "settled" },
+          { id: "q-newest", at: 3, project: "q", override: "settled" },
+        ],
+      },
+      settled: ["q", "  q-newest", "p", "  new", "  old"],
+    },
+    {
+      name: "shows only live agents, past idle ones, where finished agents are not served",
+      input: {
+        active: [root],
+        members: [
+          child("idle", "root", "subagent"),
+          child("under-idle", "idle", "subagent", 2, { live: true, state: "input" }),
+          child("native", "root", "subagent", 0, { native: true }),
+        ],
+        agentEnvironmentIds: new Set(),
+      },
+      active: ["p", "  root", "    under-idle"],
     },
     {
       name: "ignores members caught in a lineage cycle",
@@ -314,15 +524,18 @@ describe("buildSidebarTree", () => {
           },
         ],
         delegatedUnderParent: new Set([
-          scopedThreadKey(scopeThreadRef(remote, ThreadId.make("task"))),
+          threadKey({ environmentId: remote, threadId: ThreadId.make("task") }),
         ]),
       },
       active: ["p", "  root", "    task"],
     },
-  ])("$name", ({ input, active, working = [] }) => {
+  ])("$name", ({ input, active = [], working = [], settled = [] }) => {
     const tree = build(input);
-    expect(outline(tree.active)).toEqual(active);
-    expect(outline(tree.working)).toEqual(working);
+    expect({
+      active: outline(tree.active),
+      working: outline(tree.working),
+      settled: outline(tree.settled),
+    }).toEqual({ active, working, settled });
   });
 });
 

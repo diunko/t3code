@@ -20,6 +20,8 @@ import type { EnvironmentShellState } from "./shell.ts";
 
 const EMPTY_FAMILY: OrchestrationV2ThreadFamily = { snapshotSequence: 0, threads: [] };
 const EMPTY_READS: ReadonlyArray<OrchestrationV2ThreadFamily> = [];
+const EMPTY_UNLISTED: ReadonlyArray<OrchestrationV2ThreadShell> = [];
+const NO_REMOVALS: ReadonlyMap<ThreadId, number> = new Map();
 
 interface MountedRows {
   readonly rows: Atom.Atom<ReadonlyArray<OrchestrationV2ThreadFamily>>;
@@ -143,6 +145,12 @@ export function createThreadFamilyAtoms<R, ER, E>(
       Atom.withLabel(`environment-thread-family-mounts:${environmentId}`),
     ),
   );
+  const unlistedMountsAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(EMPTY_MOUNTS).pipe(
+      Atom.keepAlive,
+      Atom.withLabel(`environment-unlisted-thread-mounts:${environmentId}`),
+    ),
+  );
 
   const familyRowsAtom = Atom.family((key: string) =>
     Atom.make((get): ReadonlyArray<OrchestrationV2ThreadFamily> => {
@@ -160,13 +168,14 @@ export function createThreadFamilyAtoms<R, ER, E>(
     environmentId: EnvironmentId,
     key: string,
     rows: Atom.Atom<ReadonlyArray<OrchestrationV2ThreadFamily>>,
+    mounts: typeof mountsAtom = mountsAtom,
   ): (() => void) => {
-    const atom = mountsAtom(environmentId);
-    const mounts = registry.get(atom);
-    const entry = mounts.get(key);
+    const atom = mounts(environmentId);
+    const mounted = registry.get(atom);
+    const entry = mounted.get(key);
     registry.set(
       atom,
-      new Map(mounts).set(key, { rows: entry?.rows ?? rows, count: (entry?.count ?? 0) + 1 }),
+      new Map(mounted).set(key, { rows: entry?.rows ?? rows, count: (entry?.count ?? 0) + 1 }),
     );
     let released = false;
     return () => {
@@ -186,9 +195,16 @@ export function createThreadFamilyAtoms<R, ER, E>(
     registry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
     threadId: ThreadId,
+    mounts: typeof mountsAtom = mountsAtom,
   ): (() => void) => {
     const key = familyKey(environmentId, threadId);
-    const release = mountRows(registry, environmentId, `family:${key}`, familyRowsAtom(key));
+    const release = mountRows(
+      registry,
+      environmentId,
+      `family:${key}`,
+      familyRowsAtom(key),
+      mounts,
+    );
     // Mounting again after a failure retries instead of keeping the failure until reconnect.
     if (threadFamilyRead(registry.get(familyAtom(key))) === "failed") {
       refresh(registry, environmentId, threadId);
@@ -244,9 +260,51 @@ export function createThreadFamilyAtoms<R, ER, E>(
     }).pipe(Atom.withLabel(`environment-snapshot-with-families:${environmentId}`));
   });
 
+  // Rows no list may show, such as the threads tree's finished agents. Point reads find them, so
+  // their actions work; lists, counts and pickers never see them. A read being replaced after a
+  // reconnect stays until its successor arrives, so it is not held to the snapshot's cut.
+  const unlistedThreadsAtom = Atom.family((environmentId: EnvironmentId) => {
+    let inputs: Parameters<typeof threadFamilyRowsMissingFromShell>[0] | null = null;
+    let previous = EMPTY_UNLISTED;
+    return Atom.make((get): ReadonlyArray<OrchestrationV2ThreadShell> => {
+      const mounts = get(unlistedMountsAtom(environmentId));
+      const snapshot = mounts.size === 0 ? null : get(snapshotAtom(environmentId));
+      if (snapshot === null) return EMPTY_UNLISTED;
+      const next = {
+        shellThreads: snapshot.threads,
+        removedAt: shellStateValue(get(shellStateAtom(environmentId)))?.removedAt ?? NO_REMOVALS,
+        families: [...mounts.values()].flatMap(({ rows }) => get(rows)),
+      };
+      // Most shell updates move only the cursor.
+      if (
+        inputs?.shellThreads === next.shellThreads &&
+        inputs.removedAt === next.removedAt &&
+        arrayElementsEqual(inputs.families, next.families)
+      ) {
+        return previous;
+      }
+      inputs = next;
+      const missing = threadFamilyRowsMissingFromShell(next);
+      if (!arrayElementsEqual(previous, missing)) previous = missing;
+      return previous;
+    }).pipe(Atom.withLabel(`environment-unlisted-threads:${environmentId}`));
+  });
+
   return {
     /** The shell snapshot plus the rows of every mounted family. */
     snapshotAtom,
+    unlistedThreadsAtom,
+    mountUnlisted: (
+      registry: AtomRegistry.AtomRegistry,
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+    ) => mount(registry, environmentId, threadId, unlistedMountsAtom),
+    mountUnlistedRows: (
+      registry: AtomRegistry.AtomRegistry,
+      environmentId: EnvironmentId,
+      key: string,
+      rows: Atom.Atom<ReadonlyArray<OrchestrationV2ThreadFamily>>,
+    ) => mountRows(registry, environmentId, key, rows, unlistedMountsAtom),
     /** The current generation's family read, for decisions that need a settled answer. */
     familyAtom: (environmentId: EnvironmentId, threadId: ThreadId) =>
       familyAtom(familyKey(environmentId, threadId)),

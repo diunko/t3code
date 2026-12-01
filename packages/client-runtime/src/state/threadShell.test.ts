@@ -22,7 +22,12 @@ const environmentId = EnvironmentId.make("environment-v2");
 const remoteEnvironmentId = EnvironmentId.make("remote-environment-v2");
 const otherProjectId = ProjectId.make("other-project");
 
-function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environmentId]) {
+function makeHarness(
+  environmentIds: ReadonlyArray<EnvironmentId> = [environmentId],
+  unlisted: ReadonlyArray<OrchestrationV2ThreadShell> = [],
+  hiddenTags: ReadonlyArray<string> | null = null,
+) {
+  const unlistedThreadsAtom = Atom.make(unlisted);
   const snapshotAtom = Atom.family((_environmentId: EnvironmentId) =>
     Atom.make<OrchestrationV2ShellSnapshot | null>(v2ShellSnapshot),
   );
@@ -51,7 +56,8 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
     threads: createEnvironmentThreadShellAtoms({
       catalogValueAtom,
       snapshotAtom,
-      hiddenThreadTagsAtom: () => Atom.make(null),
+      unlistedThreadsAtom: () => unlistedThreadsAtom,
+      hiddenThreadTagsAtom: Atom.family((_environmentId: EnvironmentId) => Atom.make(hiddenTags)),
     }),
   };
 }
@@ -77,6 +83,39 @@ describe("v2 thread shell lists", () => {
     );
     expect(registry.get(threads.threadRefsAtom)).toBe(before);
     dispose();
+    registry.dispose();
+  });
+
+  it("finds unlisted rows by their id but in no list, and applies the tag filter to them", () => {
+    const unlisted = (id: string, parentThreadId: ThreadId) => ({
+      ...v2ThreadShell,
+      id: ThreadId.make(id),
+      lineage: {
+        ...v2ThreadShell.lineage,
+        parentThreadId,
+        relationshipToParent: "subagent" as const,
+      },
+      // As a task delegated from here, it must not change what shows under its parent either.
+      delegatedFrom: { environmentId, threadId: v2ThreadShell.id, title: "Parent" },
+    });
+    // While tags hide threads, an agent whose parent is not loaded stays hidden.
+    const rows = [
+      unlisted("agent", v2ThreadShell.id),
+      unlisted("orphan", ThreadId.make("not-loaded")),
+    ];
+    const { registry, threads } = makeHarness([environmentId], rows, ["private"]);
+    expect(registry.get(threads.unlistedThreadShellsAtom).map(({ id }) => id)).toEqual(["agent"]);
+    expect(
+      registry.get(threads.threadShellAtom({ environmentId, threadId: ThreadId.make("agent") }))
+        ?.id,
+    ).toBe("agent");
+    const listed = v2ShellSnapshot.threads.map(({ id }) => id);
+    expect(registry.get(threads.threadShellsAtom).map(({ id }) => id)).toEqual(listed);
+    expect(registry.get(threads.visibleThreadShellsAtom).map(({ id }) => id)).toEqual(listed);
+    expect(registry.get(threads.quietThreadShellsAtom).map(({ id }) => id)).toEqual(listed);
+    expect(registry.get(threads.navigationThreadShellsAtom).map(({ id }) => id)).toEqual(listed);
+    expect(registry.get(threads.threadRefsAtom).map(({ threadId }) => threadId)).toEqual(listed);
+    expect(registry.get(threads.delegatedUnderParentAtom).size).toBe(0);
     registry.dispose();
   });
 

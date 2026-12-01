@@ -490,7 +490,7 @@ it.effect("a settle or snooze takes the branch until it ends, however it ends", 
             return yield* orchestrator.dispatch({ ...base, ...branch, type, snoozedUntil });
           }
           case "thread.unsettle":
-            return yield* orchestrator.dispatch({ ...base, type, reason: "user" });
+            return yield* orchestrator.dispatch({ ...base, ...branch, type, reason: "user" });
           case "thread.unsnooze":
             return yield* orchestrator.dispatch({ ...base, type, reason: "user" });
           case "thread.auto-settle":
@@ -521,8 +521,8 @@ it.effect("a settle or snooze takes the branch until it ends, however it ends", 
         }
       });
     const branches = Effect.map(projections.getThreadShell(threadId), (shell) => ({
-      settled: shell?.settledBranch === true,
-      snoozed: shell?.snoozedBranch === true,
+      settled: shell?.settledOverride === "settled" && shell.settledBranch === true,
+      snoozed: shell?.snoozedUntil != null && shell.snoozedBranch === true,
     }));
     const none = { settled: false, snoozed: false };
 
@@ -537,6 +537,13 @@ it.effect("a settle or snooze takes the branch until it ends, however it ends", 
       assert.deepEqual(yield* branches, none, "settled from elsewhere");
       yield* run("thread.unsettle");
     }
+
+    const unsettled = Effect.map(projections.getThread(threadId), ({ unsettledAt }) => unsettledAt);
+    const unsettledBefore = yield* unsettled;
+    yield* run("thread.unsettle");
+    assert.deepEqual(yield* unsettled, unsettledBefore);
+    yield* run("thread.unsettle", { withBranch: true });
+    assert.deepEqual(yield* unsettled, yield* DateTime.now, "out of a branch above it");
 
     yield* run("message.dispatch");
     yield* run("thread.auto-settle");
@@ -555,6 +562,11 @@ it.effect("a settle or snooze takes the branch until it ends, however it ends", 
       assert.deepEqual(yield* branches, { settled: false, snoozed: true }, end);
       yield* run(end);
       assert.deepEqual(yield* branches, none, end);
+      if (end !== "thread.snooze") {
+        const entry = (yield* projections.listActiveShellIndex()).find(({ id }) => id === threadId);
+        assert.isTrue(entry?.snoozedBranch);
+        assert.deepEqual(entry?.lastSnoozeWakeAt, yield* DateTime.now, end);
+      }
       yield* run("thread.unsettle");
     }
 

@@ -196,6 +196,7 @@ export type ProjectionThreadPullRequests = Pick<
 
 export type ProjectionSettlementCandidate = Pick<
   OrchestrationV2ThreadShell,
+  | "lineage"
   | "id"
   | "projectId"
   | "branch"
@@ -431,12 +432,18 @@ export interface ActiveShellIndexEntry extends Pick<
   | "settledOverride"
   | "settledAt"
   | "settledBranch"
+  | "snoozedBranch"
   | "treeParent"
+  | "createdAt"
+  | "unsettledAt"
   | "pinnedAt"
   | "snoozedUntil"
+  | "snoozedAt"
+  | "lastSnoozeWakeAt"
 > {
   /** Its latest run failed. */
   readonly failed: boolean;
+  readonly latestRunCompletedAt: DateTime.Utc | null;
   /** False only when no run, request, work item, or watch can make the shell live. */
   readonly mayBeLive: boolean;
 }
@@ -1589,6 +1596,7 @@ function threadTreeShellFields(thread: OrchestrationV2AppThread) {
     ...(thread.treeParent == null ? {} : { treeParent: thread.treeParent }),
     ...(thread.settledBranch ? { settledBranch: true } : {}),
     ...(thread.snoozedBranch ? { snoozedBranch: true } : {}),
+    ...(thread.lastSnoozeWakeAt == null ? {} : { lastSnoozeWakeAt: thread.lastSnoozeWakeAt }),
   };
 }
 
@@ -7309,10 +7317,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         readonly settled_override: string | null;
         readonly settled_at: string | null;
         readonly settled_branch: number | null;
+        readonly snoozed_branch: number | null;
         readonly tree_parent: string | null;
+        readonly created_at: string;
+        readonly unsettled_at: string | null;
         readonly pinned_at: string | null;
         readonly snoozed_until: string | null;
+        readonly snoozed_at: string | null;
+        readonly last_snooze_wake_at: string | null;
         readonly failed: number | null;
+        readonly latest_run_completed_at: string | null;
         readonly may_be_live: number;
       }>`
         SELECT
@@ -7326,13 +7340,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           json_extract(t.payload_json, '$.settledOverride') AS settled_override,
           json_extract(t.payload_json, '$.settledAt') AS settled_at,
           json_extract(t.payload_json, '$.settledBranch') AS settled_branch,
+          json_extract(t.payload_json, '$.snoozedBranch') AS snoozed_branch,
           json_extract(t.payload_json, '$.treeParent') AS tree_parent,
+          json_extract(t.payload_json, '$.createdAt') AS created_at,
+          json_extract(t.payload_json, '$.unsettledAt') AS unsettled_at,
           json_extract(t.payload_json, '$.pinnedAt') AS pinned_at,
           json_extract(t.payload_json, '$.snoozedUntil') AS snoozed_until,
+          json_extract(t.payload_json, '$.snoozedAt') AS snoozed_at,
+          json_extract(t.payload_json, '$.lastSnoozeWakeAt') AS last_snooze_wake_at,
           (
             SELECT r.status FROM orchestration_v2_projection_runs r
             WHERE r.thread_id = t.thread_id ORDER BY r.ordinal DESC LIMIT 1
           ) = 'failed' AS failed,
+          (
+            SELECT r.completed_at FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id = t.thread_id ORDER BY r.ordinal DESC LIMIT 1
+          ) AS latest_run_completed_at,
           -- A superset of isLiveSubagentShell: the sources of its run status, pending request,
           -- and pending background work.
           (
@@ -7392,10 +7415,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             : null,
         settledAt: row.settled_at === null ? null : DateTime.makeUnsafe(row.settled_at),
         settledBranch: row.settled_branch === 1,
+        snoozedBranch: row.snoozed_branch === 1,
         treeParent: row.tree_parent === null ? null : ThreadId.make(row.tree_parent),
+        createdAt: DateTime.makeUnsafe(row.created_at),
+        unsettledAt: row.unsettled_at === null ? null : DateTime.makeUnsafe(row.unsettled_at),
         pinnedAt: row.pinned_at === null ? null : DateTime.makeUnsafe(row.pinned_at),
         snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
+        snoozedAt: row.snoozed_at === null ? null : DateTime.makeUnsafe(row.snoozed_at),
+        lastSnoozeWakeAt:
+          row.last_snooze_wake_at === null ? null : DateTime.makeUnsafe(row.last_snooze_wake_at),
         failed: row.failed === 1,
+        latestRunCompletedAt:
+          row.latest_run_completed_at === null
+            ? null
+            : DateTime.makeUnsafe(row.latest_run_completed_at),
         mayBeLive: row.may_be_live === 1,
       }));
     }, Effect.mapError(shellSnapshotReadError));

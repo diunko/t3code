@@ -535,9 +535,9 @@ export const OrchestrationV2AppThread = Schema.Struct({
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
   treeParent: Schema.optional(Schema.NullOr(ThreadTreeParent)),
-  /** The user's settle took the branch. Means nothing unless `settledOverride` is settled. */
+  /** The user's last settle took the branch. In force only while `settledOverride` is settled. */
   settledBranch: Schema.optional(Schema.Boolean),
-  /** The user's snooze took the branch. Means nothing once the snooze is over. */
+  /** The user's last snooze took the branch. In force only while snoozed. */
   snoozedBranch: Schema.optional(Schema.Boolean),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -2244,10 +2244,11 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
   treeParent: Schema.optional(Schema.NullOr(ThreadTreeParent)),
-  /** The user's settle took the branch. Means nothing unless `settledOverride` is settled. */
+  /** The user's last settle took the branch. In force only while `settledOverride` is settled. */
   settledBranch: Schema.optional(Schema.Boolean),
-  /** The user's snooze took the branch. Means nothing once the snooze is over. */
+  /** The user's last snooze took the branch. In force only while snoozed. */
   snoozedBranch: Schema.optional(Schema.Boolean),
+  lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   opens: Schema.optional(LenientThreadOpens),
   titleRegeneration: Schema.optional(
@@ -2294,15 +2295,15 @@ export function isLiveSubagentShell(
 
 /**
  * Whether a subagent that is not live is among its parent's settled agents: settled itself, spawned
- * by the provider, or in a settled branch. Keeping one open, or its failure, overrides the other
- * two. The server and clients share this one rule; `inSettledBranch` is never written.
+ * by the provider unless it was kept open or failed, or in a settled branch. The server and clients
+ * share this one rule; `inSettledBranch` is never written.
  */
 export function isSettledSubagentShell(
   thread: Pick<OrchestrationV2ThreadShell, "creationSource" | "settledOverride">,
   state: { readonly inSettledBranch: boolean; readonly failed: boolean },
 ): boolean {
-  if (thread.settledOverride !== null) return thread.settledOverride === "settled";
-  return !state.failed && (thread.creationSource === "provider" || state.inSettledBranch);
+  if (thread.settledOverride === "settled" || state.inSettledBranch) return true;
+  return thread.settledOverride === null && thread.creationSource === "provider" && !state.failed;
 }
 
 /**
@@ -2851,6 +2852,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   titleRegeneration: Schema.optional(
     Schema.NullOr(
@@ -3117,6 +3119,8 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     reason: Schema.Literal("user"),
+    /** Out of a branch that was put away, also when it was un-settled before that. */
+    withBranch: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.snooze"),

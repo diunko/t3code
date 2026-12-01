@@ -22,8 +22,8 @@ all active forks with settled ancestors show under them.
    settle and snooze. `leadAt` and `nested` were never released: remove them, their commands and event, and
    make sure stored dev data and events that carry them still load.
 2. **Server:** outdent and indent as one "set tree parent" command, validated against the thread's lineage;
-   settle and snooze take an optional "with branch"; un-settle, un-snooze and auto-settle clear or leave it
-   unset. Keep the capability check, with a new capability name.
+   settle and snooze take an optional "with branch"; un-settle and un-snooze end them, auto-settle leaves
+   them unset. Keep the capability check, with a new capability name.
 3. **Tree building:** one outline per project from tree parents; ghosts for every missing ancestor; the
    section table and rule 6; honest depth. Remove families, `pickLead`, forks-under-lead, nested rules and
    the cap. Expect `Sidebar.tree.ts` to shrink.
@@ -62,7 +62,11 @@ app.
 
 - After a reload while the newest thread is archived, unarchiving it doesn't refetch its agents until
   another settlement change or a reconnect.
-- Threads in a put-away branch still auto-settle by themselves, and then don't come back with it.
+- Snoozing a branch-snoozed thread again from elsewhere brings the branch back. Keeping it would also
+  move its time, and take threads that had stayed out.
+- A thread a branch held can auto-settle right after the branch returns when its pull request merged or
+  closed, as after a snooze of its own.
+- Auto-settle doesn't see a branch across linked environments, or past an archived ancestor.
 - Until a side chat's settled ancestors are read, or when that read fails, an idle one has no row.
 - A failed agent read isn't retried until the next change or reconnect.
 - "N more" can be off for parents with tasks delegated to a linked environment, or agents hidden by tags.
@@ -72,8 +76,8 @@ app.
 
 - The sidebar list isn't virtualized: one pure memoized pass, and unchanged rows must not re-render.
 - `thread.auto-settle` is a separate command from `thread.settle`, but ends in the same code.
-- The branch fields mean something only while the thread is settled or snoozed, so a path that forgot to
-  clear one could not hide anything.
+- The branch fields count only while the thread is settled or snoozed. They are kept after, so auto-settle
+  knows that a branch came back and when; the next settle or snooze overwrites them.
 - Six active forks in the dev data have a settled ancestor; they must stay visible.
 - Agent rows are "unlisted" (`threadFamilies.unlistedThreadsAtom`): point reads find them; lists, counts,
   pickers, notifications and caches don't.

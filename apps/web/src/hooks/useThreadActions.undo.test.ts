@@ -275,6 +275,11 @@ describe("settle and snooze Undo", () => {
         environmentId,
         input: { threadId, ...taken },
       });
+      await useThreadActions().unsettleThread(target);
+      expect(commands.unsettle).toHaveBeenCalledExactlyOnceWith({
+        environmentId,
+        input: { threadId, reason: "user", ...taken },
+      });
       await useThreadActions().snoozeThread(target, snoozedUntil);
       expect(commands.snooze).toHaveBeenCalledExactlyOnceWith({
         environmentId,

@@ -96,6 +96,7 @@ export interface SettleThreadInput extends ThreadCommandInput {
 }
 
 export interface UnsettleThreadInput extends ThreadCommandInput {
+  readonly withBranch?: boolean;
   readonly reason: "user";
 }
 
@@ -596,6 +597,7 @@ export const unsettleThread = Effect.fn("EnvironmentCommands.unsettleThread")(fu
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     reason: input.reason,
+    ...(input.withBranch ? { withBranch: true } : {}),
   });
 });
 

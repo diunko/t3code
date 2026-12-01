@@ -14,7 +14,11 @@ import {
   type ThreadId,
   type ThreadTreeParent,
 } from "@t3tools/contracts";
-import { resolveThreadBranch, resolveThreadTreeParent } from "@t3tools/shared/threadTree";
+import {
+  resolveThreadBranch,
+  resolveThreadTreeParent,
+  threadResultAtMs,
+} from "@t3tools/shared/threadTree";
 
 import type { SidebarThreadSummary } from "../types";
 import {
@@ -310,15 +314,6 @@ function holdsOthers(node: TreeNode<unknown>): boolean {
   return node.children.some((child) => child.kind !== "subagent" || holdsOthers(child));
 }
 
-/** With these a thread keeps its section although its branch is settled or snoozed. */
-const STANDS_OUT: ReadonlySet<SidebarTreeMark> = new Set([
-  "question",
-  "approval",
-  "failed",
-  "woke",
-  "working",
-]);
-
 /**
  * Each section's threads as project → outline. A thread hangs under its tree parent in every section,
  * with a ghost for each ancestor whose row is elsewhere.
@@ -353,14 +348,6 @@ export function buildSidebarTree<TGroup extends TreeGroup, T extends TreeThread>
     (ref) => threadByKey.get(scopedThreadKey(ref)),
     input.delegatedUnderParent,
   );
-  const branchOf = (thread: T) =>
-    resolveThreadBranch(
-      thread,
-      parentOf,
-      // Without a row in Snoozed there is nothing to wake, so nothing is hidden.
-      (top) => top.snoozedBranch === true && places.get(keyOf(top)) === "snoozed",
-    );
-
   const groupByProject = new Map<string, TGroup>();
   for (const group of input.groups) {
     for (const ref of group.memberProjectRefs) {
@@ -424,26 +411,33 @@ export function buildSidebarTree<TGroup extends TreeGroup, T extends TreeThread>
       ? "settled"
       : "active";
   };
-  /** Whether a thread keeps its section although its branch is settled or snoozed. */
-  const standsOut = (thread: T, putAwayAt: string | null | undefined): boolean => {
-    if (STANDS_OUT.has(urgencyOf(thread).mark) || isLiveSubagentShell(thread.source)) return true;
-    // An agent's result goes to its parent.
-    if (kindOf(thread) === "subagent") return false;
-    const newestMs = Math.max(
-      firstValidTimestampMs(thread.createdAt),
-      firstValidTimestampMs(thread.latestRun?.completedAt ?? null),
-    );
-    return newestMs > firstValidTimestampMs(putAwayAt ?? null);
+  const newsAtMs = (thread: T): number => {
+    const { mark } = urgencyOf(thread);
+    if (mark === "question" || mark === "approval" || mark === "working") return Infinity;
+    if (isLiveSubagentShell(thread.source)) return Infinity;
+    const { latestRun } = thread;
+    const failed = mark === "failed";
+    const resultAtMs = threadResultAtMs({
+      isAgent: kindOf(thread) === "subagent",
+      failed,
+      completedAt: failed && latestRun?.status !== "failed" ? null : latestRun?.completedAt,
+    });
+    return Math.max(resultAtMs, firstValidTimestampMs(threadWokeAt(thread, { now })));
   };
+  const branchOf = (thread: T) =>
+    resolveThreadBranch(thread, {
+      parentOf,
+      // Without a row in Snoozed there is nothing to wake, so nothing is hidden.
+      isSnoozed: (top) => places.get(keyOf(top)) === "snoozed",
+      newsAtMs,
+    });
   const sectionOf = (thread: T): SidebarTreeSection | null => {
     const place = placeOf(thread);
     if (place === null || place === "pinned" || place === "snoozed") return null;
     if (place === "working" || thread.settledOverride === "settled") return place;
     const branch = branchOf(thread);
     if (branch === null) return place;
-    const { top, state } = branch;
-    if (standsOut(thread, state === "settled" ? top.settledAt : top.snoozedAt)) return place;
-    return state === "settled" ? "settled" : null;
+    return branch.state === "settled" ? "settled" : null;
   };
   /** What goes along with a settled thread waits for its shelf to show that one. */
   const isShown = (thread: T): boolean => {

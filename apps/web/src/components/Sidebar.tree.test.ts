@@ -45,6 +45,10 @@ type Spec = {
   readonly branch?: true;
   /** Hour of a branch settle; the other way around, when it was snoozed. */
   readonly since?: number;
+  /** Hour of a failure; unknown when left out. */
+  readonly failedAt?: number;
+  /** Hour it was un-settled; after the others' settle or snooze when left out. */
+  readonly unsettled?: number;
   /** Hour it was created; before the others' settle or snooze when left out. */
   readonly created?: number;
   readonly moved?: string;
@@ -61,6 +65,15 @@ function runtime(status: NonNullable<Thread["runtime"]>["status"]): Thread["runt
     updatedAt: "2026-01-01T00:00:00.000Z",
   };
 }
+
+const run = (status: "completed" | "failed", at: string): Thread["latestRun"] => ({
+  runId: "run" as never,
+  status,
+  requestedAt: at,
+  startedAt: at,
+  completedAt: at,
+  assistantMessageId: null,
+});
 
 const atHour = (hour: number) => `2026-01-01T${String(hour).padStart(2, "0")}:00:00.000Z`;
 
@@ -95,17 +108,12 @@ function thread(spec: Spec): Thread {
       ? {
           runtime: runtime("completed"),
           lastVisitedAt: "2025-12-31T00:00:00.000Z",
-          latestRun: {
-            runId: "run" as never,
-            status: "completed" as const,
-            requestedAt: at,
-            startedAt: at,
-            completedAt: at,
-            assistantMessageId: null,
-          },
+          latestRun: run("completed", at),
         }
       : {}),
+    ...(spec.failedAt === undefined ? {} : { latestRun: run("failed", atHour(spec.failedAt)) }),
     settledOverride: spec.override ?? null,
+    unsettledAt: spec.override === "active" ? atHour(spec.unsettled ?? 12) : null,
     treeParent: (spec.moved as ThreadTreeParent | undefined) ?? null,
     ...(spec.branch && spec.override === "settled"
       ? { settledAt: since, settledBranch: true }
@@ -370,7 +378,10 @@ describe("buildSidebarTree", () => {
           fork("deep", "along", 8, { state: "unread" }),
           fork("asks", "along", 7, { state: "input" }),
           fork("failed", "root", 6, { state: "failed" }),
-          fork("woke", "root", 5, { state: "woke" }),
+          fork("woke", "root", 11, { state: "woke" }),
+          fork("woke-before", "root", 5, { state: "woke" }),
+          fork("failed-before", "root", 5, { state: "failed", failedAt: 5 }),
+          fork("kept-before", "root", 5, { override: "active", unsettled: 5 }),
           fork("result", "root", 12, { state: "unread" }),
           fork("made-later", "root", 4, { created: 11 }),
           fork("kept", "root", 3, { override: "active" }),
@@ -403,7 +414,17 @@ describe("buildSidebarTree", () => {
         "  out",
       ],
       working: ["p", "  (root)", "    (along)", "      busy", "    live"],
-      settled: ["p", "  root", "    along", "      deep", "      delegate", "    chat"],
+      settled: [
+        "p",
+        "  root",
+        "    along",
+        "      deep",
+        "      delegate",
+        "    failed-before",
+        "    kept-before",
+        "    woke-before",
+        "    chat",
+      ],
     },
     {
       name: "takes nothing along with a settle that was not for the branch",
@@ -437,7 +458,7 @@ describe("buildSidebarTree", () => {
           child("live", "along", "subagent", 0, { live: true }),
         ],
       },
-      active: ["p", "  (root)", "    (along)", "      asks"],
+      active: ["p", "  (root)", "    (along)", "      asks", "    kept"],
       working: ["p", "  (root)", "    busy", "    (along)", "      live"],
       settled: ["p", "  (root)", "    done"],
     },
@@ -768,21 +789,34 @@ describe("buildSidebarTree gives every thread its one row", () => {
   interface State {
     readonly place: Place;
     readonly rest: Partial<Spec>;
-    /** Shown in its own section although its branch, put away at 10, is not. */
-    readonly standsOut?: true;
+    /** Hour of its latest news, or of its un-settling; a branch put away later takes it along. */
+    readonly newsAt?: number;
     readonly takes?: "settled" | "snoozed";
   }
   const forkStates: Readonly<Record<string, State>> = {
     idle: { place: "active", rest: {} },
-    unread: { place: "active", rest: { state: "unread", at: 5 } },
-    "unread since": { place: "active", rest: { state: "unread", at: 12 }, standsOut: true },
-    "created since": { place: "active", rest: { created: 12 }, standsOut: true },
-    asks: { place: "active", rest: { state: "input" }, standsOut: true },
-    failed: { place: "active", rest: { state: "failed" }, standsOut: true },
-    woke: { place: "active", rest: { state: "woke" }, standsOut: true },
-    summarizing: { place: "active", rest: { state: "summarizing" }, standsOut: true },
-    "kept open": { place: "active", rest: { override: "active" } },
-    working: { place: "working", rest: { state: "running", live: true }, standsOut: true },
+    unread: { place: "active", rest: { state: "unread", at: 5 }, newsAt: 5 },
+    "unread since": { place: "active", rest: { state: "unread", at: 12 }, newsAt: 12 },
+    "created since": { place: "active", rest: { created: 12 }, newsAt: 12 },
+    asks: { place: "active", rest: { state: "input" }, newsAt: Infinity },
+    "failed, time unknown": { place: "active", rest: { state: "failed" }, newsAt: Infinity },
+    "failed before": { place: "active", rest: { state: "failed", failedAt: 5 }, newsAt: 5 },
+    "failed since": { place: "active", rest: { state: "failed", failedAt: 12 }, newsAt: 12 },
+    "woke before": { place: "active", rest: { state: "woke", at: 5 }, newsAt: 5 },
+    "woke since": { place: "active", rest: { state: "woke", at: 12 }, newsAt: 12 },
+    "woken by hand since": {
+      place: "active",
+      rest: { overrides: { lastSnoozeWakeAt: atHour(12) } },
+      newsAt: 12,
+    },
+    summarizing: { place: "active", rest: { state: "summarizing" }, newsAt: Infinity },
+    "kept open": { place: "active", rest: { override: "active" }, newsAt: 12 },
+    "kept open before": {
+      place: "active",
+      rest: { override: "active", unsettled: 5 },
+      newsAt: 5,
+    },
+    working: { place: "working", rest: { state: "running", live: true }, newsAt: Infinity },
     settled: { place: "settled", rest: { override: "settled" } },
     pinned: { place: "pinned", rest: { overrides: { pinnedAt: atHour(1) } } },
     snoozed: { place: "snoozed", rest: { state: "snoozed" } },
@@ -792,6 +826,7 @@ describe("buildSidebarTree gives every thread its one row", () => {
     asks: forkStates.asks!,
     working: forkStates.working!,
     "kept open": forkStates["kept open"]!,
+    "kept open before": forkStates["kept open before"]!,
     pinned: forkStates.pinned!,
     settled: forkStates.settled!,
     snoozed: forkStates.snoozed!,
@@ -810,6 +845,11 @@ describe("buildSidebarTree gives every thread its one row", () => {
       rest: { state: "snoozed", branch: true },
       takes: "snoozed",
     },
+    "branch settled later": {
+      place: "settled",
+      rest: { override: "settled", branch: true, since: 14 },
+      takes: "settled",
+    },
     archived: null,
     "not known": null,
   };
@@ -819,34 +859,47 @@ describe("buildSidebarTree gives every thread its one row", () => {
       place: "active",
       rest: { kind: "subagent", state: "unread", at: 12 },
     },
-    "delegate, failed": {
+    "delegate, failed since": {
       place: "active",
-      rest: { kind: "subagent", state: "failed" },
-      standsOut: true,
+      rest: { kind: "subagent", state: "failed", failedAt: 12 },
+      newsAt: 12,
     },
-    "delegate, kept open": { place: "active", rest: { kind: "subagent", override: "active" } },
+    "delegate, failed before": {
+      place: "active",
+      rest: { kind: "subagent", state: "failed", failedAt: 5 },
+    },
+    "delegate, kept open": {
+      place: "active",
+      rest: { kind: "subagent", override: "active" },
+      newsAt: 12,
+    },
     "delegate, settled": { place: "settled", rest: { kind: "subagent", override: "settled" } },
-    "delegate, live": { place: "working", rest: { kind: "subagent", live: true }, standsOut: true },
+    "delegate, live": {
+      place: "working",
+      rest: { kind: "subagent", live: true },
+      newsAt: Infinity,
+    },
     "native, idle": { place: "settled", rest: { kind: "subagent", native: true } },
     "native, kept open": {
       place: "active",
       rest: { kind: "subagent", native: true, override: "active" },
+      newsAt: 12,
     },
     "native, asks": {
       place: "active",
       rest: { kind: "subagent", native: true, live: true, state: "input" },
-      standsOut: true,
+      newsAt: Infinity,
     },
     "side chat, idle": { place: "active", rest: { kind: "side-chat" } },
     "side chat, unread since": {
       place: "active",
       rest: { kind: "side-chat", state: "unread", at: 12 },
-      standsOut: true,
+      newsAt: 12,
     },
     "side chat, live": {
       place: "working",
       rest: { kind: "side-chat", state: "running", live: true },
-      standsOut: true,
+      newsAt: Infinity,
     },
   };
   const positions = [undefined, "root", "top-level"] as const;
@@ -871,23 +924,19 @@ describe("buildSidebarTree gives every thread its one row", () => {
     const { own } = test;
     if (own.place === "pinned" || own.place === "snoozed") return null;
     const ancestors = ancestorsOf(test).map((id) => ancestorStates[test[id]]!);
-    let keptOpen = own.rest.override === "active";
+    let newestAt = own.newsAt ?? 0;
     let top: State | undefined;
     for (const state of ancestors) {
-      keptOpen ||= state.rest.override === "active";
-      if (state.takes === "snoozed" || (state.takes === "settled" && !keptOpen)) {
+      if (state.takes !== undefined && newestAt <= (state.rest.since ?? 10)) {
         top = state;
         break;
       }
+      if (state.rest.override === "active") newestAt = Math.max(newestAt, state.newsAt!);
     }
     const place = own.place === "settledUnshown" ? "settled" : own.place;
     const settlesItself = own.rest.override === "settled";
     const section =
-      top === undefined || own.standsOut || settlesItself
-        ? place
-        : top.takes === "settled"
-          ? "settled"
-          : null;
+      top === undefined || settlesItself ? place : top.takes === "settled" ? "settled" : null;
     if (section !== "settled" || (settlesItself && test.isFork)) return section;
     const shelfTop =
       top?.takes === "snoozed"

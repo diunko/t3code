@@ -563,6 +563,7 @@ interface HarnessOptions {
   ) => Effect.Effect<void>;
   readonly onCloseIdle?: () => Effect.Effect<void>;
   readonly currentThreads?: ReadonlyArray<OrchestrationV2AppThread>;
+  readonly index?: ReadonlyArray<ProjectionStore.ActiveShellIndexEntry>;
 }
 
 const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options: HarnessOptions) {
@@ -670,6 +671,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
               : snapshot.threads.filter((thread) => thread.id === threadId),
           ),
         ),
+      listActiveShellIndex: () => Effect.succeed(options.index ?? []),
       getThread: (threadId) => {
         const thread = options.currentThreads?.find((candidate) => candidate.id === threadId);
         return thread
@@ -788,6 +790,107 @@ describe("ThreadSettlementServiceV2 worker", () => {
           assert.deepEqual(
             new Set((yield* Ref.get(fixture.commands)).map((command) => command.threadId)),
             new Set(threads.map((thread) => thread.id)),
+          );
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+  it.effect.each<{
+    readonly name: string;
+    readonly parent: Partial<ProjectionStore.ActiveShellIndexEntry>;
+    readonly settles: boolean;
+  }>([
+    { name: "active", parent: {}, settles: true },
+    {
+      name: "settled alone",
+      parent: { settledOverride: "settled", settledAt: at(-2 * DAY_MS) },
+      settles: true,
+    },
+    {
+      name: "settled with its branch",
+      parent: { settledOverride: "settled", settledAt: at(-2 * DAY_MS), settledBranch: true },
+      settles: false,
+    },
+    {
+      name: "settled with its branch before the child's last result",
+      parent: { settledOverride: "settled", settledAt: at(-20 * DAY_MS), settledBranch: true },
+      settles: true,
+    },
+    {
+      name: "snoozed with its branch",
+      parent: { snoozedUntil: at(DAY_MS), snoozedAt: at(-2 * DAY_MS), snoozedBranch: true },
+      settles: false,
+    },
+    {
+      name: "un-settled with its branch just now",
+      parent: { settledBranch: true, unsettledAt: at(-DAY_MS) },
+      settles: false,
+    },
+    {
+      name: "un-settled with its branch long ago",
+      parent: { settledBranch: true, unsettledAt: at(-4 * DAY_MS) },
+      settles: true,
+    },
+    { name: "un-settled alone", parent: { unsettledAt: at(-DAY_MS) }, settles: true },
+    {
+      name: "woken with its branch just now",
+      parent: { snoozedBranch: true, lastSnoozeWakeAt: at(-DAY_MS) },
+      settles: false,
+    },
+    {
+      name: "woken with its branch by the timer just now",
+      parent: { snoozedBranch: true, snoozedUntil: at(-DAY_MS), snoozedAt: at(-5 * DAY_MS) },
+      settles: false,
+    },
+  ])("auto-settles an idle child whose parent is $name: $settles", ({ parent, settles }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const parentId = ThreadId.make("parent");
+        const child = makeThread("child", {
+          createdAt: at(-30 * DAY_MS),
+          latestUserMessageAt: at(-10 * DAY_MS),
+          latestRunCompletedAt: at(-10 * DAY_MS),
+          lineage: {
+            parentThreadId: parentId,
+            relationshipToParent: "fork",
+            rootThreadId: parentId,
+          },
+        });
+        const entry: ProjectionStore.ActiveShellIndexEntry = {
+          ...child,
+          settledBranch: false,
+          snoozedBranch: false,
+          latestRunCompletedAt: child.latestRunCompletedAt ?? null,
+          pinnedAt: null,
+          snoozedUntil: null,
+          failed: false,
+          mayBeLive: false,
+        };
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([child]),
+          settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: 3 },
+          index: [
+            entry,
+            {
+              ...entry,
+              id: parentId,
+              lineage: {
+                parentThreadId: null,
+                relationshipToParent: null,
+                rootThreadId: parentId,
+              },
+              ...parent,
+            },
+          ],
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          yield* service.drain;
+          assert.deepEqual(
+            (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
+            settles ? [child.id] : [],
           );
         }).pipe(Effect.provide(fixture.layer));
       }),

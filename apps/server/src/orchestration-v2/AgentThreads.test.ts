@@ -36,7 +36,9 @@ interface RowOptions {
   /** Settled with what hangs under it. */
   readonly branch?: true;
   readonly moved?: string;
-  readonly failed?: true;
+  /** Failed, or was kept open, before or after the branches settled. */
+  readonly failed?: "before" | "since";
+  readonly kept?: "before";
   /** Days since a settled thread settled. */
   readonly daysAgo?: number;
 }
@@ -61,6 +63,12 @@ function row(id: string, options: RowOptions = {}): Row {
     settledOverride: options.branch ? "settled" : (options.override ?? null),
     settledBranch: options.branch,
     treeParent: options.moved,
+    createdAt: DateTime.makeUnsafe(0),
+    unsettledAt:
+      options.override === "active"
+        ? DateTime.makeUnsafe(options.kept === "before" ? DAY : 2000 * DAY)
+        : null,
+    latestRunCompletedAt: DateTime.makeUnsafe(options.failed === "since" ? 2000 * DAY : DAY),
     settledAt:
       options.branch || options.override === "settled"
         ? DateTime.makeUnsafe((1000 - (options.daysAgo ?? 0)) * DAY)
@@ -71,9 +79,9 @@ function row(id: string, options: RowOptions = {}): Row {
 const indexOf = (rows: ReadonlyArray<Row>) =>
   rows.map((thread) => ({
     ...thread,
-    settledAt: thread.settledAt,
     pinnedAt: null,
     snoozedUntil: null,
+    latestRunCompletedAt: thread.latestRunCompletedAt ?? null,
     failed: thread.status === "failed",
     mayBeLive: isLiveSubagentShell(thread),
   }));
@@ -120,7 +128,9 @@ describe("selectOpenAgentThreads", () => {
         row("nested", { parent: "delegate" }),
         row("kept", { parent: "delegate", override: "active" }),
         row("under-kept", { parent: "kept" }),
-        row("failed", { parent: "root", native: true, failed: true }),
+        row("failed", { parent: "root", native: true, failed: "since" }),
+        row("failed-before", { parent: "root", native: true, failed: "before" }),
+        row("kept-before", { parent: "root", override: "active", kept: "before" }),
       ],
       agents: ["kept", "under-kept", "failed"],
       ancestors: ["delegate", "root"],

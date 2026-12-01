@@ -37,17 +37,16 @@ Top to bottom: pinned rows, the active tree, Working, Snoozed, Settled. Active, 
 | Any agent, working | Working (active when the Working section is off) |
 | Any agent that asks or failed | Active |
 | Side chat | Active, or Working while it works |
-| Anything in a settled branch | Settled, once the shelf shows the branch's top |
-| Anything in a snoozed branch | Hidden until the branch wakes, then back |
-| Anything the user un-settled ("Keep open") | Active, even in a settled branch |
+| Anything a settled branch took | Settled, once the shelf shows the branch's top |
+| Anything a snoozed branch took | Hidden until the branch wakes, then back |
 | Archived | Hidden. Its finished agents and side chats too, when no ancestor of theirs is left |
 
-- **Rule 6 wins over the branch:** a thread that is working, asks, failed, woke, or has a result newer
-  than the branch's settle or snooze keeps its own section. So does a fork or side chat created since.
-  An agent's result doesn't count: it goes to its parent.
-- **Its own pin, snooze or settle wins too.**
-- **The nearest branch decides.** A thread the user un-settled keeps its own branch out of a settled
-  branch above it; a snoozed branch above still hides both.
+- **A branch takes what is older than its settle or snooze.** A thread stays out while it is working or
+  asks, and once something happened to it after: a result, a failure, an un-settle ("Keep open"), a wake,
+  its creation. That must be newer than every branch above it; the nearest one that takes it decides. An
+  agent's result doesn't count: it goes to its parent. Where a time is missing, the thread stays out.
+- **An un-settle after that keeps the thread's own branch out too.**
+- **Its own pin, snooze or settle wins.**
 - **Until an ancestor is known** (the first moment after connecting, or a failed read) its branch isn't
   either, so the thread shows in its own section.
 
@@ -64,7 +63,8 @@ Top to bottom: pinned rows, the active tree, Working, Snoozed, Settled. Active, 
 
 - **In the tree, Settle and Snooze store that they took the branch,** children or not: from a row, a menu,
   the header, the palette or a shortcut. One yes/no field each. Nothing is written to the children.
-- **Un-settle and un-snooze clear it.** Threads settled on their own stay settled.
+- **Un-settle and un-snooze bring back what it took.** Auto-settle leaves that alone meanwhile, and counts
+  its return as activity. Threads settled on their own stay settled.
 - **Auto-settle, earlier settles, and settles from elsewhere** (default sidebar, mobile, agents) don't set
   it, so children stay under the ghost. Settling a settled branch again from there leaves it as it is.
 - **Agents follow the same rule as forks:** only a branch settle takes them along.

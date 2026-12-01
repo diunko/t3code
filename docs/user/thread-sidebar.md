@@ -179,8 +179,9 @@ Threads stay where they are until you move them. Use a fork's menu in the sideba
 Settling or snoozing a thread in the tree takes everything under it along, and un-settling or waking it
 brings everything back. To keep a fork while you put its parent away, outdent it first.
 
-- What works or needs you, and forks and side chats with a result that came after you settled, still show.
-- Un-settle a thread to keep it in the active list, even while the thread above it is settled.
+- What works or needs you still shows, and so does a fork or side chat that is new or has a result since.
+- Un-settle a thread to keep it and what is under it in the active list while the thread above it is settled.
+- Threads that went along don't settle automatically until you bring them back.
 - Threads that settled automatically, or that you settled in another sidebar or on mobile, go alone.
 
 Subagents that another thread delegated a task to stay in the active list until you settle them or they

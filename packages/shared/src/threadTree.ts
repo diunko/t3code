@@ -1,4 +1,8 @@
 import type { OrchestrationV2ThreadShell, ThreadId, ThreadTreeParent } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+
+/** Clients hold times as ISO strings. */
+type ThreadTime = DateTime.Utc | string | null | undefined;
 
 /** What positions and branches need of a thread. */
 export interface ThreadTreeNode extends Pick<
@@ -7,6 +11,12 @@ export interface ThreadTreeNode extends Pick<
 > {
   readonly treeParent?: ThreadTreeParent | null | undefined;
   readonly settledBranch?: boolean | undefined;
+  readonly snoozedBranch?: boolean | undefined;
+  readonly createdAt: ThreadTime;
+  readonly settledAt: ThreadTime;
+  readonly unsettledAt?: ThreadTime;
+  readonly snoozedAt?: ThreadTime;
+  readonly lastSnoozeWakeAt?: ThreadTime;
   readonly archivedAt?: unknown;
 }
 
@@ -31,24 +41,62 @@ export function resolveThreadTreeParent<T extends ThreadTreeNode>(
   return null;
 }
 
+function toMs(time: ThreadTime): number | null {
+  if (time == null) return null;
+  const ms = typeof time === "string" ? Date.parse(time) : DateTime.toEpochMillis(time);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/** When a thread last had a result. An agent's goes to its parent, unless it failed. */
+export function threadResultAtMs(thread: {
+  readonly isAgent: boolean;
+  readonly failed: boolean;
+  readonly completedAt: ThreadTime;
+}): number {
+  if (thread.failed) return toMs(thread.completedAt) ?? Infinity;
+  return thread.isAgent ? -Infinity : (toMs(thread.completedAt) ?? -Infinity);
+}
+
+function unsettledAtMs(thread: ThreadTreeNode): number {
+  return toMs(thread.unsettledAt) ?? (thread.settledOverride === "active" ? Infinity : -Infinity);
+}
+
 /**
- * The nearest tree ancestor whose settle or snooze takes this thread along. The user keeping the
- * thread, or an ancestor below that one, open stops a settle, not a snooze.
+ * The nearest tree ancestor whose settle or snooze takes this thread along. It takes what is older:
+ * a thread stays out once it has a result, is un-settled, wakes or is created after. Un-settling one
+ * keeps its own branch out too. Where a time is missing, the thread stays out.
  */
 export function resolveThreadBranch<T extends ThreadTreeNode>(
   thread: T,
-  parentOf: (thread: T) => T | null,
-  isBranchSnoozed: (thread: T) => boolean,
+  input: {
+    readonly parentOf: (thread: T) => T | null;
+    readonly isSnoozed: (thread: T) => boolean;
+    /** Its last result or timed wake; Infinity while it runs or asks. */
+    readonly newsAtMs: (thread: T) => number;
+  },
 ): { readonly top: T; readonly state: "settled" | "snoozed" } | null {
   const seen = new Set<T>([thread]);
-  let keptOpen = thread.settledOverride === "active";
-  for (let top = parentOf(thread); top !== null && !seen.has(top); top = parentOf(top)) {
+  let newestMs = Math.max(
+    input.newsAtMs(thread),
+    toMs(thread.createdAt) ?? Infinity,
+    toMs(thread.lastSnoozeWakeAt) ?? -Infinity,
+    unsettledAtMs(thread),
+  );
+  for (
+    let top = input.parentOf(thread);
+    top !== null && !seen.has(top);
+    top = input.parentOf(top)
+  ) {
     seen.add(top);
-    if (isBranchSnoozed(top)) return { top, state: "snoozed" };
-    if (top.settledOverride === "active") keptOpen = true;
-    else if (!keptOpen && top.settledOverride === "settled" && top.settledBranch === true) {
-      return { top, state: "settled" };
-    }
+    const state =
+      top.snoozedBranch === true && input.isSnoozed(top)
+        ? "snoozed"
+        : top.settledBranch === true && top.settledOverride === "settled"
+          ? "settled"
+          : null;
+    const putAwayAt = state === "snoozed" ? top.snoozedAt : top.settledAt;
+    if (state !== null && newestMs <= (toMs(putAwayAt) ?? -Infinity)) return { top, state };
+    newestMs = Math.max(newestMs, unsettledAtMs(top));
   }
   return null;
 }

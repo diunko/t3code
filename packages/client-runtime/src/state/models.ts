@@ -184,6 +184,7 @@ export interface EnvironmentThreadShell {
   readonly treeParent?: import("@t3tools/contracts").ThreadTreeParent | null;
   readonly settledBranch?: boolean;
   readonly snoozedBranch?: boolean;
+  readonly lastSnoozeWakeAt?: string | null;
   readonly pinOrderKey: string | null;
   readonly activeOrderKey: string | null;
   readonly pullRequests: ReadonlyArray<import("@t3tools/contracts").ThreadPullRequestLink>;
@@ -347,6 +348,7 @@ export function presentThreadShell(
     treeParent: thread.treeParent ?? null,
     settledBranch: thread.settledBranch ?? false,
     snoozedBranch: thread.snoozedBranch ?? false,
+    lastSnoozeWakeAt: nullableIso(thread.lastSnoozeWakeAt ?? null),
     pinOrderKey: thread.pinOrderKey ?? null,
     activeOrderKey: thread.activeOrderKey ?? null,
     ...(thread.lastVisitedAt === undefined

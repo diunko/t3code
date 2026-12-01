@@ -320,7 +320,7 @@ export function useThreadActions() {
     reportFailure: false,
   });
   const threadsTreeEnabled = useThreadsTreeSidebarEnabled();
-  // In the threads tree, settling or snoozing takes what hangs under the thread along.
+  // In the threads tree, settling, un-settling and snoozing go for what hangs under the thread too.
   const takesBranch = (target: ScopedThreadRef) =>
     threadsTreeEnabled && readEnvironmentSupportsThreadTreeParent(target.environmentId)
       ? { withBranch: true }
@@ -693,7 +693,7 @@ export function useThreadActions() {
     // reason "user" pins active until real activity, suppressing auto-settle.
     return unsettleThreadMutation({
       environmentId: target.environmentId,
-      input: { threadId: target.threadId, reason: "user" },
+      input: { threadId: target.threadId, reason: "user", ...takesBranch(target) },
     });
   };
 

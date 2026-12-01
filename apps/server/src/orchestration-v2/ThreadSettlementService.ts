@@ -3,6 +3,7 @@ import {
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { resolveThreadBranch, resolveThreadTreeParent } from "@t3tools/shared/threadTree";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import {
   CommandId,
@@ -32,6 +33,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { indexedResultAtMs } from "./AgentThreads.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -193,8 +195,47 @@ export function isSnoozed(
   return !wokeOnError;
 }
 
+function indexBranches(index: ReadonlyArray<ProjectionStore.ActiveShellIndexEntry>, nowMs: number) {
+  type Entry = ProjectionStore.ActiveShellIndexEntry;
+  const byId = new Map(index.map((entry) => [entry.id, entry] as const));
+  const parentOf = (entry: Entry) =>
+    resolveThreadTreeParent(entry, (threadId) => byId.get(threadId));
+  const wakeAtMs = (entry: Entry) => toMillis(entry.snoozedUntil);
+  const isAsleep = (entry: Entry) => (wakeAtMs(entry) ?? -Infinity) > nowMs;
+  const timedWakeAtMs = (entry: Entry) => (isAsleep(entry) ? null : wakeAtMs(entry));
+  const returnedAtMs = (entry: Entry) =>
+    latestMillis([
+      entry.settledBranch && entry.settledOverride !== "settled"
+        ? toMillis(entry.unsettledAt)
+        : null,
+      ...(entry.snoozedBranch && !isAsleep(entry)
+        ? [toMillis(entry.lastSnoozeWakeAt), timedWakeAtMs(entry)]
+        : []),
+    ]);
+  return (threadId: ThreadId) => {
+    const thread = byId.get(threadId);
+    if (thread === undefined) return null;
+    const isPutAway =
+      resolveThreadBranch(thread, {
+        parentOf,
+        isSnoozed: isAsleep,
+        newsAtMs: (entry) => Math.max(indexedResultAtMs(entry), timedWakeAtMs(entry) ?? -Infinity),
+      }) !== null;
+    let latestMs: number | null = null;
+    const seen = new Set<Entry>([thread]);
+    for (let top = parentOf(thread); top !== null && !seen.has(top); top = parentOf(top)) {
+      seen.add(top);
+      latestMs = latestMillis([latestMs, returnedAtMs(top)]);
+    }
+    return { isPutAway, returnedAtMs: latestMs };
+  };
+}
+
 export function resolveAutoSettlementAt(input: {
-  readonly thread: ProjectionStore.ProjectionSettlementCandidate;
+  readonly thread: ProjectionStore.ProjectionSettlementCandidate & {
+    /** When a settled or snoozed branch above it last came back. */
+    readonly branchReturnedAtMs?: number | null;
+  };
   readonly pullRequest: SettlementPullRequest | null;
   readonly nowMs: number;
   readonly autoSettleAfterDays: number | null;
@@ -245,7 +286,12 @@ export function resolveAutoSettlementAt(input: {
   const timerWakeAtMs =
     snoozedUntilMs !== null && snoozedUntilMs <= input.nowMs ? snoozedUntilMs : null;
   const inactivityAtMs =
-    latestMillis([activityAtMs, toMillis(thread.lastSnoozeWakeAt), timerWakeAtMs]) ?? activityAtMs;
+    latestMillis([
+      activityAtMs,
+      toMillis(thread.lastSnoozeWakeAt),
+      timerWakeAtMs,
+      thread.branchReturnedAtMs ?? null,
+    ]) ?? activityAtMs;
   return inactivityAtMs < input.nowMs - input.autoSettleAfterDays * DAY_MS
     ? DateTime.makeUnsafe(inactivityAtMs)
     : null;
@@ -329,7 +375,16 @@ export const make = Effect.gen(function* () {
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const projects = new Map(projectShells.map((project) => [project.id, project]));
     // Merge events resweep all candidates because unlinked threads settle through branch lookup.
-    const candidates = threads.filter((thread) => isAutoSettlementCandidate(thread, nowMs));
+    const settleable = threads.filter((thread) => isAutoSettlementCandidate(thread, nowMs));
+    const branches = settleable.some((thread) => thread.lineage.parentThreadId !== null)
+      ? indexBranches(yield* projections.listActiveShellIndex(), nowMs)
+      : null;
+    // Un-settling or waking a branch brings back what it took, so that stays unsettled in it.
+    const candidates = settleable.flatMap((thread) => {
+      const branch = branches?.(thread.id) ?? null;
+      if (branch?.isPutAway) return [];
+      return [{ ...thread, branchReturnedAtMs: branch?.returnedAtMs ?? null }];
+    });
 
     // Runs per candidate thread, thousands per sweep on busy servers; the sweep owns the span.
     const settleThread = Effect.fnUntraced(

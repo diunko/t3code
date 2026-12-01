@@ -10,7 +10,11 @@ import {
   isSettledSubagentShell,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { resolveThreadBranch, resolveThreadTreeParent } from "@t3tools/shared/threadTree";
+import {
+  resolveThreadBranch,
+  resolveThreadTreeParent,
+  threadResultAtMs,
+} from "@t3tools/shared/threadTree";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -24,7 +28,12 @@ type IndexEntry = Pick<
   | "settledOverride"
   | "settledBranch"
   | "treeParent"
+  | "createdAt"
+  | "settledAt"
+  | "unsettledAt"
+  | "lastSnoozeWakeAt"
   | "failed"
+  | "latestRunCompletedAt"
   | "mayBeLive"
 >;
 
@@ -42,13 +51,27 @@ interface AgentThreadSelection {
 
 const isSubagent = (entry: IndexEntry) => entry.lineage.relationshipToParent === "subagent";
 
+/** What runs or asks is in every shell, so its place needs no read. */
+export const indexedResultAtMs = (
+  entry: Pick<IndexEntry, "lineage" | "failed" | "latestRunCompletedAt">,
+) =>
+  threadResultAtMs({
+    isAgent: entry.lineage.relationshipToParent === "subagent",
+    failed: entry.failed,
+    completedAt: entry.latestRunCompletedAt,
+  });
+
 function indexAgents(index: ReadonlyArray<IndexEntry>) {
   const byId = new Map(index.map((entry) => [entry.id, entry] as const));
   const find = (threadId: ThreadId) => byId.get(threadId);
   const parentOf = (entry: IndexEntry) => resolveThreadTreeParent(entry, find);
   /** The settled thread that takes this one along. */
   const settledTopOf = (entry: IndexEntry) =>
-    resolveThreadBranch(entry, parentOf, () => false)?.top ?? null;
+    resolveThreadBranch(entry, {
+      parentOf,
+      isSnoozed: () => false,
+      newsAtMs: indexedResultAtMs,
+    })?.top ?? null;
   return {
     /** A finished agent with nothing left to hang on has no row. */
     hasPlace: (entry: IndexEntry) => parentOf(entry) !== null,

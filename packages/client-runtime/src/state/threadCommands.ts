@@ -71,7 +71,7 @@ export type LoadEarlierThreadHistoryInput = {
   readonly workAnchorId?: string;
 };
 
-const NOT_SNOOZED = { snoozedUntil: null, snoozedAt: null, snoozedBranch: false } as const;
+const NOT_SNOOZED = { snoozedUntil: null, snoozedAt: null } as const;
 
 export function createThreadEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | SecureRandom.SecureRandom | R, E>,
@@ -428,8 +428,10 @@ export function createThreadEnvironmentAtoms<R, E>(
       ...thread,
       settledOverride: input.reason === "user" ? "active" : null,
       settledAt: null,
-      settledBranch: false,
-      unsettledAt: thread.settledOverride === "active" ? (thread.unsettledAt ?? null) : now,
+      unsettledAt:
+        thread.settledOverride === "active" && input.withBranch !== true
+          ? (thread.unsettledAt ?? null)
+          : now,
     })),
     snooze: optimistic.wrap(commands.snooze, (thread, input, now, accepted) =>
       (!accepted &&
@@ -445,7 +447,11 @@ export function createThreadEnvironmentAtoms<R, E>(
             snoozedAt: now,
           },
     ),
-    unsnooze: optimistic.wrap(commands.unsnooze, (thread) => ({ ...thread, ...NOT_SNOOZED })),
+    unsnooze: optimistic.wrap(commands.unsnooze, (thread, _input, now) => ({
+      ...thread,
+      ...NOT_SNOOZED,
+      lastSnoozeWakeAt: now,
+    })),
     setAutoSettle: optimistic.wrap(commands.setAutoSettle, (thread, input, now) => ({
       ...thread,
       autoSettleDisabledAt: input.enabled ? null : (thread.autoSettleDisabledAt ?? now),
@@ -462,7 +468,6 @@ export function createThreadEnvironmentAtoms<R, E>(
         ? {
             settledOverride: "active" as const,
             settledAt: null,
-            settledBranch: false,
             unsettledAt: now,
           }
         : {}),

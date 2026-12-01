@@ -549,7 +549,14 @@ export function threadHasUnfinishedWork(records: {
   );
 }
 
-const NOT_SNOOZED = { snoozedUntil: null, snoozedAt: null, snoozedBranch: false } as const;
+/** The wake is when a snoozed branch came back, which holds off its auto-settle. */
+const endSnooze = (thread: OrchestrationV2AppThread, now: DateTime.Utc) => ({
+  snoozedUntil: null,
+  snoozedAt: null,
+  ...(thread.snoozedUntil != null && thread.snoozedBranch === true
+    ? { lastSnoozeWakeAt: now }
+    : {}),
+});
 
 function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
   switch (command.type) {
@@ -3768,7 +3775,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             pinnedAt: null,
             pinOrderKey: null,
             activeOrderKey: null,
-            ...NOT_SNOOZED,
+            ...endSnooze(thread, now),
             updatedAt:
               alreadySettled && thread.snoozedUntil == null && thread.snoozedAt == null
                 ? thread.updatedAt
@@ -3781,8 +3788,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...thread,
             settledOverride: "active",
             settledAt: null,
-            settledBranch: false,
-            unsettledAt: alreadyPinnedActive ? (thread.unsettledAt ?? null) : now,
+            unsettledAt:
+              alreadyPinnedActive && command.withBranch !== true
+                ? (thread.unsettledAt ?? null)
+                : now,
             updatedAt: alreadyPinnedActive ? thread.updatedAt : now,
           };
         }
@@ -3801,7 +3810,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const alreadyAwake = thread.snoozedUntil == null;
           return {
             ...thread,
-            ...NOT_SNOOZED,
+            ...endSnooze(thread, now),
             lastSnoozeWakeAt: alreadyAwake ? thread.lastSnoozeWakeAt : now,
             updatedAt: alreadyAwake ? thread.updatedAt : now,
           };
@@ -3826,10 +3835,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             settledOverride:
               thread.settledOverride === "settled" ? "active" : thread.settledOverride,
             settledAt: thread.settledOverride === "settled" ? null : thread.settledAt,
-            ...(thread.settledOverride === "settled"
-              ? { settledBranch: false, unsettledAt: now }
-              : {}),
-            ...NOT_SNOOZED,
+            ...(thread.settledOverride === "settled" ? { unsettledAt: now } : {}),
+            ...endSnooze(thread, now),
             lastSnoozeWakeAt: thread.snoozedUntil == null ? thread.lastSnoozeWakeAt : now,
             updatedAt: alreadyPinned && !promotes ? thread.updatedAt : now,
           };
@@ -3880,7 +3887,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return {
             ...thread,
             lastVisitedAt: markUnreadVisitedAt,
-            ...(snoozeExpired ? { ...NOT_SNOOZED, lastSnoozeWakeAt: thread.snoozedUntil } : {}),
+            ...(snoozeExpired
+              ? { ...endSnooze(thread, now), lastSnoozeWakeAt: thread.snoozedUntil }
+              : {}),
           };
         }
         case "thread.metadata.update": {
@@ -3919,7 +3928,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   thread.snoozedUntil != null &&
                   DateTime.toEpochMillis(thread.snoozedUntil) ===
                     Date.parse(thread.limitRecovery.resetAt)
-                ? { ...NOT_SNOOZED, lastSnoozeWakeAt: now }
+                ? { ...endSnooze(thread, now), lastSnoozeWakeAt: now }
                 : {}),
             ...(command.branch === undefined ? {} : { branch: command.branch }),
             ...(command.worktreePath === undefined ? {} : { worktreePath: command.worktreePath }),
@@ -5984,7 +5993,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...projection.thread,
         settledOverride: null,
         settledAt: null,
-        settledBranch: false,
         unsettledAt:
           projection.thread.settledOverride === "active"
             ? (projection.thread.unsettledAt ?? null)
@@ -6011,7 +6019,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const now = yield* DateTime.now;
       const thread: OrchestrationV2AppThread = {
         ...projection.thread,
-        ...NOT_SNOOZED,
+        ...endSnooze(projection.thread, now),
         updatedAt: now,
       };
       const event = yield* emit(
@@ -9319,7 +9327,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: command.threadId,
           providerInstanceId: projection.thread.providerInstanceId,
           occurredAt: now,
-          payload: { ...projection.thread, ...NOT_SNOOZED, updatedAt: now },
+          payload: { ...projection.thread, ...endSnooze(projection.thread, now), updatedAt: now },
         });
       }
       yield* emit(
@@ -9457,7 +9465,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: command.threadId,
           providerInstanceId: projection.thread.providerInstanceId,
           occurredAt: now,
-          payload: { ...projection.thread, ...NOT_SNOOZED, updatedAt: now },
+          payload: { ...projection.thread, ...endSnooze(projection.thread, now), updatedAt: now },
         });
       }
       yield* emit(
@@ -9891,7 +9899,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             threadId: command.threadId,
             providerInstanceId: thread.providerInstanceId,
             occurredAt: now,
-            payload: { ...thread, ...NOT_SNOOZED, updatedAt: now },
+            payload: { ...thread, ...endSnooze(thread, now), updatedAt: now },
           });
         }
       }

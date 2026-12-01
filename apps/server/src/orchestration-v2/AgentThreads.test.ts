@@ -183,6 +183,20 @@ describe("selectSettledAgentThreads", () => {
       named: 1,
     });
   });
+
+  it("spends the cap on the most recently updated parents", () => {
+    const parents = Array.from({ length: MAX_AGENT_THREADS + 1 }, (_, index) => `parent-${index}`);
+    const { agentIds, settledCounts } = selectSettledAgentThreads(
+      indexOf(
+        parents.flatMap((parent) => [row(parent), row(`of-${parent}`, { parent, native: true })]),
+      ),
+      { threadIds: [], perParent: 3 },
+    );
+    expect(agentIds).toHaveLength(MAX_AGENT_THREADS);
+    expect(agentIds[0]).toBe(`of-parent-${MAX_AGENT_THREADS}`);
+    expect(agentIds).not.toContain("of-parent-0");
+    expect(settledCounts.size).toBe(parents.length);
+  });
 });
 
 const load = (rows: ReadonlyArray<Row>, query: OrchestrationV2GetAgentThreadsInput) =>

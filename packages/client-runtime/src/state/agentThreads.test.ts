@@ -63,7 +63,14 @@ const row = (
 
 describe("staleAgentThreadReads", () => {
   const base = [row("root", { createdAt: 5 }), row("agent", { parent: "root", live: true })];
-  it.each([
+  it.each<{
+    readonly name: string;
+    /** The shells before `next`, oldest first; `base` when left out. */
+    readonly before?: ReadonlyArray<ReadonlyArray<OrchestrationV2ThreadShell>>;
+    readonly next: ReadonlyArray<OrchestrationV2ThreadShell>;
+    readonly open: boolean;
+    readonly settled: boolean;
+  }>([
     {
       name: "a title changes",
       next: [row("root", { createdAt: 5, title: "Renamed" }), base[1]!],
@@ -101,8 +108,19 @@ describe("staleAgentThreadReads", () => {
       open: true,
       settled: true,
     },
-  ])("$name: open $open, settled $settled", ({ next, open, settled }) => {
-    const { marks } = staleAgentThreadReads({ marks: new Map(), newestCreatedMs: 0 }, base);
+    {
+      name: "the newest thread comes back from the archive",
+      before: [base, [base[1]!]],
+      next: base,
+      open: true,
+      settled: true,
+    },
+  ])("$name: open $open, settled $settled", ({ before = [base], next, open, settled }) => {
+    let marks: Parameters<typeof staleAgentThreadReads>[0] = {
+      marks: new Map(),
+      newestCreatedMs: 0,
+    };
+    for (const threads of before) marks = staleAgentThreadReads(marks, threads).marks;
     expect(staleAgentThreadReads(marks, next)).toMatchObject({ open, settled });
   });
 });
@@ -272,7 +290,7 @@ describe("createAgentThreadAtoms", () => {
     }),
   );
 
-  it.effect("reads settled agents under the named threads, with their counts", () =>
+  it.effect("reads settled agents under the named threads, and again when one is removed", () =>
     Effect.gen(function* () {
       const { replies, requests, registry, agents, setShell } = yield* makeAtoms();
       const settledUnder = [ThreadId.make("z"), ThreadId.make("a")];
@@ -290,6 +308,11 @@ describe("createAgentThreadAtoms", () => {
         Stream.filter((all) => all.get(environmentId)?.get(ThreadId.make("root")) === 7),
         Stream.runHead,
       );
+
+      // The shell never held "x", so only its removal says the count changed.
+      setShell(1, [row("root")], new Map([[ThreadId.make("x"), 4]]));
+      yield* TestClock.adjust("500 millis");
+      expect(yield* Queue.take(requests)).toMatchObject({ settled: { perParent: 3 } });
     }),
   );
 });

@@ -30,9 +30,12 @@ interface AgentThreadMarks {
 
 const NO_MARKS: AgentThreadMarks = { marks: new Map(), newestCreatedMs: 0 };
 
-function agentThreadMarks(threads: ReadonlyArray<OrchestrationV2ThreadShell>): AgentThreadMarks {
+function agentThreadMarks(
+  threads: ReadonlyArray<OrchestrationV2ThreadShell>,
+  // Never falls, so the newest thread coming back from the archive does not pass for a new one.
+  newestCreatedMs = 0,
+): AgentThreadMarks {
   const marks = new Map<ThreadId, string>();
-  let newestCreatedMs = 0;
   for (const thread of threads) {
     const isAgent = thread.lineage.relationshipToParent === "subagent";
     const live = isAgent && isLiveSubagentShell(thread);
@@ -52,7 +55,7 @@ export function staleAgentThreadReads(
   previous: AgentThreadMarks,
   next: ReadonlyArray<OrchestrationV2ThreadShell>,
 ): { readonly marks: AgentThreadMarks; readonly open: boolean; readonly settled: boolean } {
-  const marks = agentThreadMarks(next);
+  const marks = agentThreadMarks(next, previous.newestCreatedMs);
   let open = false;
   let settled = false;
   let shared = 0;
@@ -129,6 +132,7 @@ export function createAgentThreadAtoms<R, ER, E>(
   const revisionsAtom = Atom.family((environmentId: EnvironmentId) => {
     let generation = 0;
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;
+    let removedAt: EnvironmentShellState["removedAt"] | null = null;
     let marks = NO_MARKS;
     let revisions: Revisions | null = null;
     return Atom.make((get): Revisions | null => {
@@ -138,15 +142,22 @@ export function createAgentThreadAtoms<R, ER, E>(
       if (state.generation !== generation) {
         generation = state.generation;
         threads = snapshot.threads;
-        marks = agentThreadMarks(threads);
+        removedAt = state.removedAt;
+        marks = agentThreadMarks(threads, marks.newestCreatedMs);
         lastRevision += 1;
         const first = { revision: lastRevision, isReread: false };
         revisions = { open: first, settled: first };
-      } else if (revisions !== null && threads !== snapshot.threads) {
+      } else if (
+        revisions !== null &&
+        (threads !== snapshot.threads || removedAt !== state.removedAt)
+      ) {
+        // A settled read counts agents the shell never held, so their removal changes no row here.
+        const removed = removedAt !== state.removedAt;
         threads = snapshot.threads;
+        removedAt = state.removedAt;
         const stale = staleAgentThreadReads(marks, threads);
         marks = stale.marks;
-        if (stale.settled) {
+        if (stale.settled || removed) {
           lastRevision += 1;
           const reread = { revision: lastRevision, isReread: true };
           revisions = { open: stale.open ? reread : revisions.open, settled: reread };

@@ -87,8 +87,8 @@ export function selectOpenAgentThreads(index: ReadonlyArray<IndexEntry>): AgentT
 }
 
 /**
- * Walks down from every unsettled thread and the named ones, through the agents it takes, so the
- * agents of one that is not sent are not sent either.
+ * Walks down from every unsettled thread and the named ones, most recently updated first, through
+ * the agents it takes, so the agents of one that is not sent are not sent either.
  */
 export function selectSettledAgentThreads(
   index: ReadonlyArray<IndexEntry>,
@@ -108,6 +108,7 @@ export function selectSettledAgentThreads(
       else childrenOf.set(parentId, [entry]);
     }
   }
+  parents.reverse();
   const agentIds: ThreadId[] = [];
   const settledCounts = new Map<ThreadId, number>();
   const seen = new Set<ThreadId>();

@@ -24,6 +24,7 @@ import { AsyncResult } from "effect/reactivity";
 import { useRouter } from "@tanstack/react-router";
 
 import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
+import type { SidebarTreeActions } from "../components/Sidebar.tree";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -317,6 +318,9 @@ export function useThreadActions() {
     reportFailure: false,
   });
   const setThreadTreeParentMutation = useOrchestrationCommand(threadEnvironment.setTreeParent, {
+    reportFailure: false,
+  });
+  const promoteThreadMutation = useOrchestrationCommand(threadEnvironment.promote, {
     reportFailure: false,
   });
   const threadsTreeEnabled = useThreadsTreeSidebarEnabled();
@@ -734,6 +738,26 @@ export function useThreadActions() {
     });
   };
 
+  const promoteThread = async (
+    target: ScopedThreadRef,
+    promote: NonNullable<SidebarTreeActions["promote"]>,
+  ) => {
+    if (!readEnvironmentSupportsThreadTreeParent(target.environmentId)) {
+      return AsyncResult.failure(
+        Cause.fail(
+          new ThreadTreeParentUnsupportedError({
+            environmentId: target.environmentId,
+            threadId: target.threadId,
+          }),
+        ),
+      );
+    }
+    return promoteThreadMutation({
+      environmentId: target.environmentId,
+      input: { threadId: target.threadId, ...promote },
+    });
+  };
+
   const pinThread = async (target: ScopedThreadRef, opts: { orderKey?: string } = {}) => {
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
       return AsyncResult.failure(
@@ -1017,6 +1041,7 @@ export function useThreadActions() {
     markThreadUnread,
     setThreadAutoSettle,
     setThreadTreeParent,
+    promoteThread,
     turnThreadIntoProject: (target: ScopedThreadRef) =>
       createProjectFromThread({
         environmentId: target.environmentId,

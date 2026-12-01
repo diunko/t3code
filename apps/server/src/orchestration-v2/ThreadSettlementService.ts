@@ -3,7 +3,7 @@ import {
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { resolveThreadBranch, resolveThreadTreeParent } from "@t3tools/shared/threadTree";
+import { makeThreadTree, resolveThreadBranch } from "@t3tools/shared/threadTree";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import {
   CommandId,
@@ -198,8 +198,7 @@ export function isSnoozed(
 function indexBranches(index: ReadonlyArray<ProjectionStore.ActiveShellIndexEntry>, nowMs: number) {
   type Entry = ProjectionStore.ActiveShellIndexEntry;
   const byId = new Map(index.map((entry) => [entry.id, entry] as const));
-  const parentOf = (entry: Entry) =>
-    resolveThreadTreeParent(entry, (threadId) => byId.get(threadId));
+  const { parentOf } = makeThreadTree<Entry>((_near, threadId) => byId.get(threadId));
   const wakeAtMs = (entry: Entry) => toMillis(entry.snoozedUntil);
   const isAsleep = (entry: Entry) => (wakeAtMs(entry) ?? -Infinity) > nowMs;
   const timedWakeAtMs = (entry: Entry) => (isAsleep(entry) ? null : wakeAtMs(entry));
@@ -222,9 +221,7 @@ function indexBranches(index: ReadonlyArray<ProjectionStore.ActiveShellIndexEntr
         newsAtMs: (entry) => Math.max(indexedResultAtMs(entry), timedWakeAtMs(entry) ?? -Infinity),
       }) !== null;
     let latestMs: number | null = null;
-    const seen = new Set<Entry>([thread]);
-    for (let top = parentOf(thread); top !== null && !seen.has(top); top = parentOf(top)) {
-      seen.add(top);
+    for (let top = parentOf(thread); top !== null; top = parentOf(top)) {
       latestMs = latestMillis([latestMs, returnedAtMs(top)]);
     }
     return { isPutAway, returnedAtMs: latestMs };

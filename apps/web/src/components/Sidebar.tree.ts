@@ -15,9 +15,12 @@ import {
   type ThreadTreeParent,
 } from "@t3tools/contracts";
 import {
+  canMoveInThreadTree,
+  compareThreadAge,
+  makeThreadTree,
   resolveThreadBranch,
-  resolveThreadTreeParent,
   threadResultAtMs,
+  withoutLoops,
 } from "@t3tools/shared/threadTree";
 
 import type { SidebarThreadSummary } from "../types";
@@ -118,79 +121,80 @@ export function canSettleSidebarTreeRow(
 
 type FindThread<T> = (ref: ScopedThreadRef) => T | null | undefined;
 
-/** Each thread's place in the outline. A lineage cycle ends at one of its threads. */
+/** Each thread's place in the outline. A task delegated from a linked environment hangs there. */
 function makeTreePositions<T extends TreeThread>(
   find: FindThread<T>,
   delegatedUnderParent: ReadonlySet<string>,
 ) {
-  const resolve = (thread: T, treeParent: ThreadTreeParent | null): T | null => {
-    const { delegatedFrom } = thread;
-    if (
-      delegatedFrom != null &&
-      isListedThreadLineage(thread.lineage) &&
-      sidebarTreeKind(thread, delegatedUnderParent) === "subagent"
-    ) {
+  return makeThreadTree<T>(
+    (near, threadId) => find(scopeThreadRef(near.environmentId, threadId)) ?? undefined,
+    (thread) => {
+      const { delegatedFrom } = thread;
+      if (
+        delegatedFrom == null ||
+        !isListedThreadLineage(thread.lineage) ||
+        sidebarTreeKind(thread, delegatedUnderParent) !== "subagent"
+      ) {
+        return undefined;
+      }
       const parent = find(scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId));
       return parent == null || parent.archivedAt !== null ? null : parent;
-    }
-    return resolveThreadTreeParent(
-      thread,
-      (threadId) => find(scopeThreadRef(thread.environmentId, threadId)) ?? undefined,
-      treeParent,
-    );
-  };
-  const parents = new Map<T, T | null>();
-  const parentOf = (thread: T): T | null => {
-    const known = parents.get(thread);
-    if (known !== undefined) return known;
-    parents.set(thread, null);
-    const parent = resolve(thread, thread.treeParent ?? null);
-    for (let above = parent; above !== null; above = parentOf(above)) {
-      if (above === thread) return null;
-    }
-    parents.set(thread, parent);
-    return parent;
-  };
-  const originOf = (thread: T) => resolve(thread, null);
-  return {
-    parentOf,
-    originOf,
-    /** The thread beside a moved one, that it hung under directly or further down. */
-    outdentedFrom: (thread: T): T | null => {
-      const parent = parentOf(thread);
-      let level = thread.treeParent == null ? null : originOf(thread);
-      if (level === parent) return null;
-      while (level !== null && parentOf(level) !== parent) level = parentOf(level);
-      return level === thread ? null : level;
     },
-  };
+  );
 }
 
-/** The positions Outdent and Indent give a thread; left out where it cannot move that way. */
+/** What Outdent, Indent and Promote do to a thread; left out where it cannot move that way. */
 export interface SidebarTreeActions {
-  readonly outdent?: ThreadTreeParent;
+  readonly outdent?: ThreadTreeParent | null;
   readonly indent?: ThreadTreeParent | null;
+  readonly promote?: {
+    readonly parentThreadId: ThreadId;
+    readonly treeParent: ThreadTreeParent | null;
+    readonly parentTreeParent: ThreadTreeParent | null;
+  };
 }
 
 export function resolveSidebarTreeActions<T extends TreeThread>(
   thread: T,
   find: FindThread<T>,
   delegatedUnderParent: ReadonlySet<string>,
+  now: Date,
 ): SidebarTreeActions {
-  if (sidebarTreeKind(thread, delegatedUnderParent) !== "fork") return {};
-  const { parentOf, originOf, outdentedFrom } = makeTreePositions(find, delegatedUnderParent);
+  if (!canMoveInThreadTree(thread)) return {};
+  const tree = makeTreePositions(find, delegatedUnderParent);
+  const { parentOf, originOf, outdentedFrom, isUnder, isFrom, placeUnder } = tree;
   const isLocal = ({ environmentId }: T) => environmentId === thread.environmentId;
   const parent = parentOf(thread);
   const above = parent === null ? null : parentOf(parent);
-  const origin = originOf(thread);
-  const beside = outdentedFrom(thread);
+  const origin = thread.treeParent == null ? null : originOf(thread);
+  /** One level back along its origin's path, skipping what only a promote put on it. */
+  const indentUnder = (from: T): T => {
+    const beside = outdentedFrom(thread);
+    let under = from;
+    for (let level = beside && from; level !== null; level = parentOf(level)) {
+      if (isLocal(level) && isFrom(thread, level.id)) under = level;
+      if (level === beside) break;
+    }
+    return under;
+  };
+  const promotion = tree.promotionOf(thread, now.getTime());
   return {
     ...(parent !== null && (above === null || isLocal(above))
-      ? { outdent: above === null ? "top-level" : above.id }
+      ? { outdent: placeUnder(thread, above) }
       : {}),
-    ...(thread.treeParent != null && origin !== null && origin !== parent
-      ? { indent: beside === null || beside === origin || !isLocal(beside) ? null : beside.id }
+    // Not where it would make a loop, nor where its origin is above it: that way is left.
+    ...(origin !== null && origin !== parent && !isUnder(origin, thread) && !isUnder(thread, origin)
+      ? { indent: placeUnder(thread, indentUnder(origin)) }
       : {}),
+    ...(promotion === null
+      ? {}
+      : {
+          promote: {
+            parentThreadId: promotion.parent.id,
+            treeParent: promotion.treeParent,
+            parentTreeParent: promotion.parentTreeParent,
+          },
+        }),
   };
 }
 
@@ -344,7 +348,7 @@ export function buildSidebarTree<TGroup extends TreeGroup, T extends TreeThread>
   const threadByKey = new Map(input.threads.map((thread) => [keyOf(thread), thread] as const));
   const kindOf = (thread: T) => sidebarTreeKind(thread, input.delegatedUnderParent);
   const isMember = (thread: T) => followsSidebarTreeParent(kindOf(thread));
-  const { parentOf, outdentedFrom } = makeTreePositions<T>(
+  const { parentOf, outdentedFrom, isPromotedOver, isFrom } = makeTreePositions<T>(
     (ref) => threadByKey.get(scopedThreadKey(ref)),
     input.delegatedUnderParent,
   );
@@ -484,16 +488,38 @@ export function buildSidebarTree<TGroup extends TreeGroup, T extends TreeThread>
       node.urgency = node.children.map(measure).reduce(mostUrgent, node.urgency);
       return node.urgency;
     };
-    /** Most urgent branch first; an outdented one goes with the one it came out of. */
+    /**
+     * Promoted-over ones first, the last one passed leading: it has the fewest lineage ancestors
+     * among them. Then what was outdented from those, and the others with the most urgent branch
+     * first. An outdented one goes with the one it came out of.
+     */
     const arrange = (siblings: ReadonlyArray<TreeNode<T>>): Array<TreeNode<T>> => {
       const among = new Set(siblings);
-      const followers = new Map<TreeNode<T>, Array<TreeNode<T>>>();
-      const leaders: Array<TreeNode<T>> = [];
+      const passed = new Set(siblings.filter(({ thread }) => isPromotedOver(thread)));
+      const depthOf = ({ thread }: TreeNode<T>) =>
+        [...passed].filter((other) => isFrom(thread, other.thread.id)).length;
+      const compareIds = (left: T, right: T) =>
+        left.id.localeCompare(right.id) || left.environmentId.localeCompare(right.environmentId);
+      const first = [...passed]
+        .map((node) => ({ node, depth: depthOf(node) }))
+        .sort(
+          (left, right) =>
+            left.depth - right.depth || compareIds(left.node.thread, right.node.thread),
+        )
+        .map(({ node }) => node);
+      const leaderOf = withoutLoops<TreeNode<T>>(
+        (node) => {
+          const from = passed.has(node) ? null : outdentedFrom(node.thread);
+          const leader = from === null ? undefined : nodes.get(keyOf(from));
+          return leader === undefined || !among.has(leader) ? null : leader;
+        },
+        // A promoted thread and the one it passed, outdented since, came out of each other.
+        (loop) => [...loop].sort((left, right) => compareThreadAge(right.thread, left.thread))[0]!,
+      );
+      const followers = new Map<TreeNode<T> | null, Array<TreeNode<T>>>();
       for (const node of siblings) {
-        const from = outdentedFrom(node.thread);
-        const leader = from === null ? undefined : nodes.get(keyOf(from));
-        if (leader === undefined || !among.has(leader)) leaders.push(node);
-        else followers.set(leader, [...(followers.get(leader) ?? []), node]);
+        const leader = leaderOf(node);
+        followers.set(leader, [...(followers.get(leader) ?? []), node]);
       }
       const weigh = (node: TreeNode<T>): Urgency =>
         (followers.get(node) ?? []).map(weigh).reduce(mostUrgent, node.urgency);
@@ -503,12 +529,14 @@ export function buildSidebarTree<TGroup extends TreeGroup, T extends TreeThread>
           .sort(
             (left, right) =>
               compareUrgency(left.urgency, right.urgency) ||
-              left.node.thread.id.localeCompare(right.node.thread.id) ||
-              left.node.thread.environmentId.localeCompare(right.node.thread.environmentId),
+              compareIds(left.node.thread, right.node.thread),
           )
           .flatMap(({ node }) => [node, ...flatten(followers.get(node) ?? [])]);
-      // In a lineage cycle every sibling can have a leader.
-      return [...new Set([...flatten(leaders), ...siblings])];
+      return [
+        ...first,
+        ...first.flatMap((node) => flatten(followers.get(node) ?? [])),
+        ...flatten((followers.get(null) ?? []).filter((node) => !passed.has(node))),
+      ];
     };
 
     const rowsOf = (siblings: ReadonlyArray<TreeNode<T>>) => {

@@ -798,9 +798,31 @@ describe("ThreadSettlementServiceV2 worker", () => {
   it.effect.each<{
     readonly name: string;
     readonly parent: Partial<ProjectionStore.ActiveShellIndexEntry>;
+    readonly moved?: ProjectionStore.ActiveShellIndexEntry["treeParent"];
     readonly settles: boolean;
   }>([
     { name: "active", parent: {}, settles: true },
+    {
+      name: "settled with its branch, and promoted over",
+      parent: {
+        settledOverride: "settled",
+        settledAt: at(-2 * DAY_MS),
+        settledBranch: true,
+        treeParent: ThreadId.make("child"),
+      },
+      moved: "top-level",
+      settles: true,
+    },
+    {
+      name: "settled with its branch, with half of a promote",
+      parent: {
+        settledOverride: "settled",
+        settledAt: at(-2 * DAY_MS),
+        settledBranch: true,
+        treeParent: ThreadId.make("child"),
+      },
+      settles: false,
+    },
     {
       name: "settled alone",
       parent: { settledOverride: "settled", settledAt: at(-2 * DAY_MS) },
@@ -842,7 +864,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
       parent: { snoozedBranch: true, snoozedUntil: at(-DAY_MS), snoozedAt: at(-5 * DAY_MS) },
       settles: false,
     },
-  ])("auto-settles an idle child whose parent is $name: $settles", ({ parent, settles }) =>
+  ])("auto-settles an idle child whose parent is $name: $settles", ({ parent, moved, settles }) =>
     Effect.scoped(
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
@@ -871,7 +893,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
           snapshot: makeSnapshot([child]),
           settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: 3 },
           index: [
-            entry,
+            { ...entry, ...(moved && { treeParent: moved }) },
             {
               ...entry,
               id: parentId,

@@ -45,7 +45,7 @@ export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   snapshotAtom: threadEnvironment.snapshotAtom,
-  unlistedThreadsAtom: threadFamilies.unlistedThreadsAtom,
+  unlistedThreadsAtom: threadEnvironment.withPendingAtom(threadFamilies.unlistedThreadsAtom),
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
 });
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({

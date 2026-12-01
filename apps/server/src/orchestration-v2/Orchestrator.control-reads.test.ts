@@ -375,29 +375,249 @@ it.effect("mark unread leaves a future snooze untouched", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("moves a fork within its lineage without touching anything else on the thread", () =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const outbox = yield* EffectOutbox.EffectOutboxV2;
-    const { threadId: rootId } = yield* completeAndSnoozeThread("tree-root", 60);
-    const root = yield* projections.getThread(rootId);
-    const member = (name: string, lineage: Partial<typeof root.lineage>) => {
-      const id = ThreadId.make(`thread:tree-${name}`);
+/** A root and threads that come from it, with commands to move them. */
+const seedThreadTree = Effect.fn("seedThreadTree")(function* (name: string) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const { threadId: rootId } = yield* completeAndSnoozeThread(name, 1);
+  yield* TestClock.adjust("1 minute");
+  const root = yield* projections.getThread(rootId);
+  let step = 0;
+  const commandId = () => CommandId.make(`${name}-${step++}`);
+  return {
+    rootId,
+    member: (
+      id: string,
+      lineage: Partial<typeof root.lineage>,
+      rest: Partial<typeof root> = {},
+    ) => {
+      const threadId = ThreadId.make(`thread:${name}-${id}`);
       return projections
         .apply({
-          id: EventId.make(`created:${name}`),
+          id: EventId.make(`created:${name}-${id}`),
           type: "thread.created",
-          threadId: id,
+          threadId,
           occurredAt: root.createdAt,
           payload: {
             ...root,
-            id,
+            snoozedUntil: null,
+            snoozedAt: null,
+            ...rest,
+            id: threadId,
             lineage: { ...root.lineage, parentThreadId: rootId, ...lineage },
           },
         })
-        .pipe(Effect.as(id));
-    };
+        .pipe(Effect.as(threadId));
+    },
+    move: (threadId: ThreadId, treeParent: ThreadTreeParent | null) =>
+      orchestrator.dispatch({
+        type: "thread.tree-parent.set",
+        commandId: commandId(),
+        threadId,
+        treeParent,
+      }),
+    promote: (threadId: ThreadId, parentThreadId: ThreadId, id = commandId()) =>
+      orchestrator.dispatch({
+        type: "thread.tree-promote",
+        commandId: id,
+        threadId,
+        parentThreadId,
+      }),
+    run: (
+      type: "thread.archive" | "thread.unarchive" | "thread.delete" | "thread.settle",
+      threadId: ThreadId,
+    ) => orchestrator.dispatch({ type, commandId: commandId(), threadId }),
+    places: (...threadIds: ReadonlyArray<ThreadId>) =>
+      Effect.forEach(threadIds, (threadId) =>
+        projections.getThread(threadId).pipe(Effect.map(({ treeParent }) => treeParent ?? null)),
+      ),
+  };
+});
+
+it.effect("promotes a thread over its parent in one command, and back", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const { rootId, member, promote, places } = yield* seedThreadTree("promote");
+    const parent = yield* member("parent", { relationshipToParent: "fork" });
+    const thread = yield* member("thread", {
+      relationshipToParent: "fork",
+      parentThreadId: parent,
+    });
+    yield* TestClock.adjust("1 minute");
+
+    const ids = [thread, parent, rootId] as const;
+    const before = yield* Effect.forEach(ids, (id) => projections.getThread(id));
+    const commandId = CommandId.make("promote-once");
+    const first = yield* promote(thread, parent, commandId);
+    assert.deepEqual(
+      first.storedEvents.map(({ event }) => [event.type, event.threadId]),
+      [
+        ["thread.tree-updated", thread],
+        ["thread.tree-updated", parent],
+      ],
+    );
+    assert.deepEqual(yield* outbox.listByCommandId(commandId), []);
+    // Nothing else about either thread changes.
+    assert.deepEqual(yield* Effect.forEach(ids, (id) => projections.getThread(id)), [
+      { ...before[0]!, treeParent: rootId },
+      { ...before[1]!, treeParent: thread },
+      before[2]!,
+    ]);
+
+    // A retry answers the same and does nothing.
+    const again = yield* promote(thread, parent, commandId);
+    assert.deepEqual([again.sequence, again.replayed], [first.sequence, true]);
+    assert.deepEqual(again.storedEvents, first.storedEvents);
+
+    yield* promote(thread, rootId);
+    assert.deepEqual(yield* places(...ids), ["top-level", thread, thread]);
+    // At the top there is nothing to promote over.
+    assert.instanceOf(
+      yield* Effect.flip(promote(thread, rootId)),
+      Orchestrator.OrchestratorDispatchError,
+    );
+
+    yield* promote(rootId, thread);
+    assert.deepEqual(yield* places(...ids), [rootId, thread, null]);
+    yield* promote(parent, thread);
+    assert.deepEqual(yield* places(...ids), [null, null, null]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("refuses a promote that no longer fits, or that would take the parent away", () =>
+  Effect.gen(function* () {
+    const { rootId, member, move, promote, run, places } = yield* seedThreadTree("refuse");
+    const fork = (id: string, parentThreadId: ThreadId, rest = {}) =>
+      member(id, { relationshipToParent: "fork", parentThreadId }, rest);
+    const a = yield* fork("a", rootId);
+    const b = yield* fork("b", a);
+    const agent = yield* member("agent", { relationshipToParent: "subagent", parentThreadId: a });
+    const ofAgent = yield* fork("of-agent", agent);
+    const sideChat = yield* member("side-chat", {
+      relationshipToParent: "fork",
+      parentThreadId: a,
+      sideChat: true,
+    });
+    const settled = yield* fork("settled", a, { settledOverride: "settled" });
+    const now = yield* DateTime.now;
+    const snoozed = yield* fork("snoozed", a, {
+      snoozedUntil: DateTime.add(now, { days: 1 }),
+      snoozedAt: now,
+    });
+    const archived = yield* fork("archived", a, { archivedAt: now });
+    const deleted = yield* fork("deleted", a, { deletedAt: now });
+    const delegated = yield* fork("delegated", a, {
+      delegatedFrom: { environmentId: "elsewhere", threadId: a, title: "Elsewhere" },
+    });
+    const ofDelegated = yield* fork("of-delegated", delegated);
+    for (const [threadId, parentId] of [
+      [b, rootId],
+      [b, b],
+      [b, ThreadId.make("unknown")],
+      [ThreadId.make("unknown"), a],
+      [a, b],
+      [rootId, a],
+      [agent, a],
+      [ofAgent, agent],
+      [sideChat, a],
+      [settled, a],
+      [snoozed, a],
+      [archived, a],
+      [deleted, a],
+      [delegated, a],
+      [ofDelegated, delegated],
+    ] as const) {
+      assert.isTrue(
+        (yield* Effect.exit(promote(threadId, parentId)))._tag === "Failure",
+        `${threadId} over ${parentId}`,
+      );
+    }
+    assert.deepEqual(yield* places(rootId, a, b), [null, null, null]);
+
+    // Over a settled parent, from under one held as archived or not, and over one in another project.
+    yield* run("thread.archive", a);
+    yield* promote(b, rootId);
+    assert.deepEqual(yield* places(b, rootId), ["top-level", b]);
+    yield* run("thread.unarchive", a);
+    const other = yield* fork("other", a, {
+      projectId: ProjectId.make("project:other"),
+      treeParent: rootId,
+    });
+    yield* promote(other, rootId);
+    assert.deepEqual(yield* places(other, rootId), [b, other]);
+
+    // What hung under a thread that is gone is back in its place by lineage.
+    yield* run("thread.delete", other);
+    yield* promote(a, rootId);
+    assert.deepEqual(yield* places(a, rootId), ["top-level", a]);
+    assert.instanceOf(
+      yield* Effect.flip(promote(rootId, b)),
+      Orchestrator.OrchestratorDispatchError,
+    );
+    yield* move(b, rootId);
+    assert.deepEqual(yield* places(b), [rootId]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("refuses moves that would make a loop, and lets a promoted-over root out again", () =>
+  Effect.gen(function* () {
+    const { rootId, member, move, promote, places } = yield* seedThreadTree("loops");
+    const fork = (id: string, parentThreadId: ThreadId) =>
+      member(id, { relationshipToParent: "fork", parentThreadId });
+    const a = yield* fork("a", rootId);
+    const b = yield* fork("b", a);
+    const ofA = yield* fork("of-a", a);
+    yield* promote(b, a);
+    yield* promote(b, rootId);
+    for (const refused of [move(b, null), move(b, a), move(b, rootId), move(rootId, a)]) {
+      assert.instanceOf(yield* Effect.flip(refused), Orchestrator.OrchestratorDispatchError);
+    }
+    // Outdented onto a level that only the promote made, then back.
+    yield* move(ofA, b);
+    assert.deepEqual(yield* places(ofA), [b]);
+    yield* move(ofA, null);
+    yield* move(rootId, null);
+    assert.deepEqual(yield* places(rootId, a, b), [null, b, "top-level"]);
+    assert.instanceOf(
+      yield* Effect.flip(move(rootId, "top-level")),
+      Orchestrator.OrchestratorDispatchError,
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("takes turns between concurrent moves, also of different threads", () =>
+  Effect.gen(function* () {
+    const { rootId, member, move, promote, places } = yield* seedThreadTree("turns");
+    const fork = (id: string, parentThreadId: ThreadId) =>
+      member(id, { relationshipToParent: "fork", parentThreadId });
+    const a = yield* fork("a", rootId);
+    const b = yield* fork("b", a);
+    const together = (...moves: ReadonlyArray<ReturnType<typeof move>>) =>
+      Effect.forEach(moves, (effect) => Effect.exit(effect).pipe(Effect.map(({ _tag }) => _tag)), {
+        concurrency: "unbounded",
+      });
+    // The second is decided on what the first left, and so is the way back.
+    assert.deepEqual(
+      yield* together(promote(b, a), promote(b, a), promote(a, rootId), promote(a, b)),
+      ["Success", "Failure", "Failure", "Success"],
+    );
+    assert.deepEqual(yield* places(rootId, a, b), [null, null, null]);
+
+    // The root hangs under b, and a stands alone. Either fork may go back to its origin, not both.
+    yield* move(b, rootId);
+    yield* promote(b, rootId);
+    yield* move(a, "top-level");
+    const outcomes = yield* together(move(b, null), move(a, null));
+    assert.deepEqual(outcomes.toSorted(), ["Failure", "Success"]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("moves a fork within its lineage without touching anything else on the thread", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const { rootId, member, move, run } = yield* seedThreadTree("tree");
     const fork = yield* member("fork", { relationshipToParent: "fork" });
     const agent = yield* member("agent", {
       relationshipToParent: "subagent",
@@ -408,15 +628,6 @@ it.effect("moves a fork within its lineage without touching anything else on the
     const sideChat = yield* member("side-chat", { relationshipToParent: "fork", sideChat: true });
 
     yield* TestClock.adjust("1 minute");
-    let step = 0;
-    const move = (threadId: ThreadId, treeParent: ThreadTreeParent | null) =>
-      orchestrator.dispatch({
-        type: "thread.tree-parent.set",
-        commandId: CommandId.make(`tree-${step++}`),
-        threadId,
-        treeParent,
-      });
-
     for (const [threadId, treeParent] of [
       [deep, fork],
       [deep, rootId],
@@ -442,11 +653,7 @@ it.effect("moves a fork within its lineage without touching anything else on the
       );
     }
 
-    yield* orchestrator.dispatch({
-      type: "thread.archive",
-      commandId: CommandId.make("archive-other"),
-      threadId: other,
-    });
+    yield* run("thread.archive", other);
     for (const rejected of [
       move(rootId, "top-level"),
       move(agent, "top-level"),

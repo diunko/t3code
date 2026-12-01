@@ -345,6 +345,70 @@ describe("remote thread lifecycle commands", () => {
       }),
   );
 
+  it.effect.each(["accepted", "refused"] as const)(
+    "shows both threads of a promote at once, the parent held outside the snapshot too: %s",
+    (outcome) =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const thread = SNAPSHOT.threads[0]!;
+        const parent = { ...thread, id: ThreadId.make("parent"), title: "Parent" };
+        const unlisted = [{ ...parent, id: ThreadId.make("other") }, parent];
+        const unlistedAtom = h.commands.withPendingAtom(() => Atom.make(() => unlisted))(
+          ENVIRONMENT_ID,
+        );
+        yield* Effect.acquireRelease(
+          Effect.sync(() => h.registry.mount(unlistedAtom)),
+          (unmount) => Effect.sync(unmount),
+        );
+        const places = () => [
+          h.registry.get(h.visibleAtom)?.threads[0]?.treeParent,
+          ...h.registry.get(unlistedAtom).map(({ treeParent }) => treeParent),
+        ];
+        const result = h.commands.promote.run(h.registry, {
+          environmentId: ENVIRONMENT_ID,
+          input: {
+            threadId: THREAD_ID,
+            parentThreadId: parent.id,
+            treeParent: "top-level",
+            parentTreeParent: THREAD_ID,
+          },
+        });
+        expect(places()).toEqual(["top-level", undefined, THREAD_ID]);
+        const request = yield* Queue.take(h.requests);
+        expect(request.command).toMatchObject({
+          type: "thread.tree-promote",
+          threadId: THREAD_ID,
+          parentThreadId: parent.id,
+        });
+        if (outcome === "refused") {
+          yield* Deferred.fail(request.reply, new Error("No longer its parent"));
+          expect((yield* Effect.promise(() => result))._tag).toBe("Failure");
+          expect(places()).toEqual([undefined, undefined, undefined]);
+          expect(h.registry.get(unlistedAtom)).toBe(unlisted);
+          return;
+        }
+        yield* Deferred.succeed(request.reply, { sequence: 3 });
+        expect((yield* Effect.promise(() => result))._tag).toBe("Success");
+        // The first of its two events is here.
+        h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), {
+          ...SNAPSHOT,
+          snapshotSequence: 2,
+          threads: [{ ...thread, treeParent: "top-level" as const }],
+        });
+        expect(places()).toEqual(["top-level", undefined, THREAD_ID]);
+        const confirmed = {
+          ...SNAPSHOT,
+          snapshotSequence: 3,
+          threads: [
+            { ...thread, treeParent: "top-level" as const },
+            { ...parent, treeParent: THREAD_ID },
+          ],
+        };
+        h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), confirmed);
+        expect(h.registry.get(h.visibleAtom)).toBe(confirmed);
+      }).pipe(Effect.scoped),
+  );
+
   it.effect("restamps snoozedAt when re-snoozing to the same wake time", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness();

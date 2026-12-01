@@ -78,6 +78,7 @@ import {
   managedRuntimeModeCeilingMessage,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { makeThreadTree } from "@t3tools/shared/threadTree";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import {
@@ -96,6 +97,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
@@ -581,6 +583,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.active.reorder":
     case "thread.tag.set":
     case "thread.tree-parent.set":
+    case "thread.tree-promote":
     case "thread.visit":
     case "thread.mark-unread":
     case "thread.metadata.update":
@@ -1156,6 +1159,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+  const threadTreeLock = yield* Semaphore.make(1);
   // Read once: the policy is fixed for the server's life, and dispatch takes it as an input.
   const { managedPolicy } = serverSettings;
   const runtimeModeCeiling: RuntimeModeCeiling | undefined =
@@ -3252,6 +3256,73 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return decided.success;
   });
 
+  /** These threads and all that decides their places in the threads tree, without deleted ones. */
+  const loadThreadTree = Effect.fn("Orchestrator.loadThreadTree")(function* (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) {
+    const threads = new Map<ThreadId, OrchestrationV2AppThread>();
+    const seen = new Set<ThreadId>();
+    const pending = [...threadIds];
+    for (const threadId of pending) {
+      if (seen.has(threadId)) continue;
+      seen.add(threadId);
+      const thread = yield* findThread(threadId);
+      if (thread === null || thread.deletedAt !== null) continue;
+      threads.set(threadId, thread);
+      const { lineage, treeParent } = thread;
+      pending.push(lineage.rootThreadId);
+      if (lineage.parentThreadId !== null) pending.push(lineage.parentThreadId);
+      if (treeParent != null && treeParent !== "top-level") pending.push(treeParent);
+    }
+    return threads;
+  });
+
+  const dispatchThreadTreePromote = Effect.fn("orchestrationV2.dispatch.threadTreePromote")(
+    function* (
+      command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.tree-promote" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const now = yield* DateTime.now;
+      const threads = yield* loadThreadTree([command.threadId]);
+      const thread = threads.get(command.threadId);
+      // Clients mostly do not hold archived threads, so a place past one is known in two ways.
+      const promotion =
+        thread === undefined
+          ? undefined
+          : [false, true]
+              .map((holdsArchived) =>
+                makeThreadTree<OrchestrationV2AppThread>((_near, threadId) => {
+                  const found = threads.get(threadId);
+                  return holdsArchived || found?.archivedAt === null ? found : undefined;
+                }).promotionOf(thread, DateTime.toEpochMillis(now)),
+              )
+              .find((candidate) => candidate?.parent.id === command.parentThreadId);
+      if (thread === undefined || promotion == null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Thread ${command.threadId} cannot be promoted over ${command.parentThreadId}.`,
+        });
+      }
+      // The promoted thread first, so a client between the two events has no loop.
+      for (const payload of [
+        { ...thread, treeParent: promotion.treeParent },
+        { ...promotion.parent, treeParent: promotion.parentTreeParent },
+      ]) {
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.tree-updated",
+          threadId: payload.id,
+          providerInstanceId: payload.providerInstanceId,
+          occurredAt: now,
+          payload,
+        });
+      }
+    },
+  );
+
   const dispatchThreadMutation = Effect.fn("orchestrationV2.dispatch.threadMutation")(function* (
     command: Extract<
       OrchestrationV2ServerCommand,
@@ -3428,38 +3499,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (command.type === "thread.tree-parent.set") {
-      if (
-        !isListedThreadLineage(thread.lineage) ||
-        thread.lineage.relationshipToParent !== "fork"
-      ) {
+      const { treeParent } = command;
+      const threads = yield* loadThreadTree([command.threadId]);
+      const tree = makeThreadTree<OrchestrationV2AppThread>((_near, id) => threads.get(id));
+      const node = threads.get(command.threadId);
+      const target =
+        treeParent === null || treeParent === "top-level" ? undefined : threads.get(treeParent);
+      const refusal =
+        node === undefined ||
+        !isListedThreadLineage(node.lineage) ||
+        // A root has a place to leave only once it was promoted over.
+        (node.lineage.relationshipToParent !== "fork" && node.treeParent == null)
+          ? "is not a fork and stays with its parent"
+          : treeParent !== null &&
+              treeParent !== "top-level" &&
+              !tree.isFrom(node, treeParent) &&
+              (target === undefined || !tree.isUnder(node, target))
+            ? `neither comes from ${treeParent} nor hangs under it`
+            : tree.makesLoop(node, treeParent)
+              ? "would hang under itself"
+              : null;
+      if (refusal !== null) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: `Thread ${command.threadId} is not a fork and stays with its parent.`,
+          cause: `Thread ${command.threadId} ${refusal}.`,
         });
-      }
-      const { treeParent } = command;
-      if (
-        treeParent !== null &&
-        treeParent !== "top-level" &&
-        treeParent !== thread.lineage.rootThreadId
-      ) {
-        const seen = new Set<ThreadId>([command.threadId]);
-        let ancestorId = thread.lineage.parentThreadId;
-        while (ancestorId !== treeParent) {
-          if (ancestorId === null || seen.has(ancestorId)) {
-            return yield* new OrchestratorDispatchError({
-              commandId: command.commandId,
-              commandType: command.type,
-              cause: `Thread ${command.threadId} does not come from ${treeParent}.`,
-            });
-          }
-          seen.add(ancestorId);
-          const ancestor = yield* projectionStore
-            .getThread(ancestorId)
-            .pipe(mapDispatchError(command));
-          ancestorId = ancestor.lineage.parentThreadId;
-        }
       }
     }
     // Reject reorder after unpin so a raced request cannot restore a cleared pin.
@@ -13779,6 +13844,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "provider.switch":
         yield* dispatchThreadMutation(command, events, effects);
         break;
+      case "thread.tree-promote":
+        yield* dispatchThreadTreePromote(command, events);
+        break;
       case "thread.pull-request-watch.sync":
         yield* dispatchPullRequestWatchSync(command, events, effects);
         break;
@@ -14357,6 +14425,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         ),
       );
+    // Each move is checked against the other threads' places, so moves take turns.
+    if (command.type === "thread.tree-parent.set") {
+      return yield* threadTreeLock.withPermit(dispatch);
+    }
+    if (command.type === "thread.tree-promote") {
+      const thread = yield* findThread(command.threadId);
+      const parent = yield* findThread(command.parentThreadId);
+      // Nothing holding another lock waits for a listed thread's; dispatch rejects all others.
+      const ownsBoth =
+        thread !== null &&
+        parent !== null &&
+        thread.id !== parent.id &&
+        isListedThreadLineage(thread.lineage) &&
+        isListedThreadLineage(parent.lineage);
+      return yield* threadTreeLock.withPermit(
+        ownsBoth ? threadDispatch.withLock(parent.id, dispatch) : dispatch,
+      );
+    }
     // Answering a message-mode question can also start a follow-up.
     if (
       command.type !== "runtime-request.respond" &&

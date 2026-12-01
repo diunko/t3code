@@ -10,11 +10,7 @@ import {
   isSettledSubagentShell,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import {
-  resolveThreadBranch,
-  resolveThreadTreeParent,
-  threadResultAtMs,
-} from "@t3tools/shared/threadTree";
+import { makeThreadTree, resolveThreadBranch, threadResultAtMs } from "@t3tools/shared/threadTree";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -63,8 +59,7 @@ export const indexedResultAtMs = (
 
 function indexAgents(index: ReadonlyArray<IndexEntry>) {
   const byId = new Map(index.map((entry) => [entry.id, entry] as const));
-  const find = (threadId: ThreadId) => byId.get(threadId);
-  const parentOf = (entry: IndexEntry) => resolveThreadTreeParent(entry, find);
+  const { parentOf, originOf } = makeThreadTree<IndexEntry>((_near, id) => byId.get(id));
   /** The settled thread that takes this one along. */
   const settledTopOf = (entry: IndexEntry) =>
     resolveThreadBranch(entry, {
@@ -74,7 +69,7 @@ function indexAgents(index: ReadonlyArray<IndexEntry>) {
     })?.top ?? null;
   return {
     /** A finished agent with nothing left to hang on has no row. */
-    hasPlace: (entry: IndexEntry) => parentOf(entry) !== null,
+    hasPlace: (entry: IndexEntry) => originOf(entry) !== null,
     settledTopOf,
     isSettledAgent: (agent: IndexEntry) =>
       isSettledSubagentShell(agent, {
@@ -86,7 +81,7 @@ function indexAgents(index: ReadonlyArray<IndexEntry>) {
       const ancestorIds = new Set<ThreadId>();
       const pending = [...entries];
       for (const entry of pending) {
-        for (const parent of [resolveThreadTreeParent(entry, find, null), parentOf(entry)]) {
+        for (const parent of [originOf(entry), parentOf(entry)]) {
           if (parent === null || ancestorIds.has(parent.id) || sentIds.has(parent.id)) continue;
           // A listed thread that is not settled is in every shell, and has its ancestors read too.
           if (isListedThreadLineage(parent.lineage) && parent.settledOverride !== "settled") {

@@ -18,6 +18,7 @@ export type ThreadActionMenuId =
   | "auto-settle:disabled"
   | "outdent"
   | "indent"
+  | "promote"
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
@@ -178,6 +179,9 @@ export function buildThreadActionMenuItems(
     ...(state.treeActions?.indent === undefined
       ? []
       : [{ id: "indent" as const, label: "Indent", icon: "arrow-right" }]),
+    ...(state.treeActions?.promote === undefined
+      ? []
+      : [{ id: "promote" as const, label: "Promote", icon: "arrow-up" }]),
     { id: "rename", label: "Rename thread", icon: "pencil", separatorBefore: true },
     ...(state.supports.titleRegeneration
       ? [

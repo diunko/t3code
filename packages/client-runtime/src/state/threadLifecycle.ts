@@ -10,7 +10,7 @@ import { Atom } from "effect/reactivity";
 import type { AtomCommand } from "./runtime.ts";
 
 interface PendingThreadUpdate {
-  readonly threadId: ThreadId;
+  readonly threadIds: ReadonlyArray<ThreadId>;
   readonly apply: (thread: OrchestrationV2ThreadShell) => OrchestrationV2ThreadShell;
   sequence?: number;
 }
@@ -23,30 +23,50 @@ export function createOptimisticThreadLifecycle(
   const pendingAtom = Atom.family((_environmentId: EnvironmentId) =>
     Atom.make<ReadonlyArray<PendingThreadUpdate>>([]).pipe(Atom.keepAlive),
   );
+  function withPending(
+    threads: ReadonlyArray<OrchestrationV2ThreadShell>,
+    pending: ReadonlyArray<PendingThreadUpdate>,
+    snapshotSequence: number,
+  ): ReadonlyArray<OrchestrationV2ThreadShell> {
+    const byThread = new Map<ThreadId, PendingThreadUpdate[]>();
+    for (const update of pending) {
+      if (update.sequence !== undefined && update.sequence <= snapshotSequence) continue;
+      for (const threadId of update.threadIds) {
+        const updates = byThread.get(threadId) ?? [];
+        updates.push(update);
+        byThread.set(threadId, updates);
+      }
+    }
+    if (!threads.some((thread) => byThread.has(thread.id))) return threads;
+    return threads.map((thread) =>
+      (byThread.get(thread.id) ?? []).reduce((current, update) => update.apply(current), thread),
+    );
+  }
+
   const snapshotAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
       const snapshot = get(sourceSnapshotAtom(environmentId));
       const pending = get(pendingAtom(environmentId));
       if (snapshot === null || pending.length === 0) return snapshot;
-      const byThread = new Map<ThreadId, PendingThreadUpdate[]>();
-      for (const update of pending) {
-        if (update.sequence !== undefined && update.sequence <= snapshot.snapshotSequence) continue;
-        const updates = byThread.get(update.threadId) ?? [];
-        updates.push(update);
-        byThread.set(update.threadId, updates);
-      }
-      if (byThread.size === 0) return snapshot;
-      return {
-        ...snapshot,
-        threads: snapshot.threads.map((thread) =>
-          (byThread.get(thread.id) ?? []).reduce(
-            (current, update) => update.apply(current),
-            thread,
-          ),
-        ),
-      };
+      const threads = withPending(snapshot.threads, pending, snapshot.snapshotSequence);
+      return threads === snapshot.threads ? snapshot : { ...snapshot, threads };
     }),
   );
+
+  const withPendingAtom = (
+    threadsAtom: (
+      environmentId: EnvironmentId,
+    ) => Atom.Atom<ReadonlyArray<OrchestrationV2ThreadShell>>,
+  ) =>
+    Atom.family((environmentId: EnvironmentId) =>
+      Atom.make((get) => {
+        const threads = get(threadsAtom(environmentId));
+        const pending = get(pendingAtom(environmentId));
+        if (threads.length === 0 || pending.length === 0) return threads;
+        const sequence = get(sourceSnapshotAtom(environmentId))?.snapshotSequence ?? 0;
+        return withPending(threads, pending, sequence);
+      }),
+    );
 
   function wrap<Input extends { readonly threadId: ThreadId }, E>(
     command: AtomCommand<
@@ -60,6 +80,7 @@ export function createOptimisticThreadLifecycle(
       now: DateTime.Utc,
       accepted: boolean,
     ) => OrchestrationV2ThreadShell,
+    threadIdsOf: (input: Input) => ReadonlyArray<ThreadId> = (input) => [input.threadId],
   ): typeof command {
     return {
       label: command.label,
@@ -68,7 +89,7 @@ export function createOptimisticThreadLifecycle(
         const pending = pendingAtom(target.environmentId);
         const source = sourceSnapshotAtom(target.environmentId);
         const update: PendingThreadUpdate = {
-          threadId: target.input.threadId,
+          threadIds: threadIdsOf(target.input),
           apply: (thread) => apply(thread, target.input, now, update.sequence !== undefined),
         };
         const remove = () =>
@@ -98,5 +119,5 @@ export function createOptimisticThreadLifecycle(
     };
   }
 
-  return { snapshotAtom, wrap };
+  return { snapshotAtom, withPendingAtom, wrap };
 }

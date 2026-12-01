@@ -1,3 +1,4 @@
+import { ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
@@ -35,7 +36,16 @@ describe("buildThreadActionMenuItems", () => {
         isPinned: reversed,
         isSettled: reversed,
         isSnoozed: reversed,
-        treeActions: reversed ? { indent: null } : { outdent: "top-level" },
+        treeActions: reversed
+          ? { indent: null }
+          : {
+              outdent: "top-level",
+              promote: {
+                parentThreadId: ThreadId.make("parent"),
+                treeParent: "top-level",
+                parentTreeParent: ThreadId.make("thread"),
+              },
+            },
       });
       const expected = reversed
         ? [
@@ -54,6 +64,7 @@ describe("buildThreadActionMenuItems", () => {
             "settle",
             "snooze",
             "outdent",
+            "promote",
             "rename",
             "regenerate-title",
             "auto-settle",

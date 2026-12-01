@@ -560,6 +560,24 @@ export const setThreadTreeParent = Effect.fn("EnvironmentCommands.setThreadTreeP
   });
 });
 
+export interface PromoteThreadInput extends ThreadCommandInput {
+  /** The thread it trades places with. */
+  readonly parentThreadId: ThreadId;
+  /** The places that gives the two, shown until the server answers. */
+  readonly treeParent: ThreadTreeParent | null;
+  readonly parentTreeParent: ThreadTreeParent | null;
+}
+export const promoteThread = Effect.fn("EnvironmentCommands.promoteThread")(function* (
+  input: PromoteThreadInput,
+) {
+  return yield* dispatch({
+    type: "thread.tree-promote",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    parentThreadId: input.parentThreadId,
+  });
+});
+
 export const reorderPinnedThread = Effect.fn("EnvironmentCommands.reorderPinnedThread")(function* (
   input: ReorderPinnedThreadInput,
 ) {

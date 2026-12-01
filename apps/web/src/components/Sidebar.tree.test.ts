@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { makeThreadTree } from "@t3tools/shared/threadTree";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadFixture } from "../test-fixtures";
@@ -303,6 +304,99 @@ describe("buildSidebarTree", () => {
         ],
       },
       active: ["p", "  newer", "  root", "    a", "    b", "    z", "  c", "    under-c"],
+    },
+    {
+      name: "puts promoted-over threads first, the last one passed leading, whatever is urgent",
+      input: {
+        active: [
+          { ...root, moved: "t" },
+          fork("a", "root", 1, { moved: "t" }),
+          fork("t", "a", 2, { moved: "top-level" }),
+          fork("of-t", "t", 9, { state: "input" }),
+          fork("of-a", "a", 8),
+          // Outdented from under the passed ones since.
+          fork("out", "a", 7, { moved: "t" }),
+          fork("out-of-root", "root", 7, { moved: "t", state: "input" }),
+          fork("beside", "root", 6, { moved: "top-level" }),
+          { id: "other", at: 5 },
+        ],
+      },
+      active: [
+        "p",
+        "  t",
+        "    root",
+        "    a",
+        "      of-a",
+        "    out-of-root",
+        "    out",
+        "    of-t",
+        "  beside",
+        "  other",
+      ],
+    },
+    {
+      name: "puts a promoted-over thread first under one it has no lineage with",
+      input: {
+        active: [
+          root,
+          fork("p", "root", 1, { moved: "t" }),
+          fork("t", "q", 1, { moved: "root" }),
+          fork("q", "root", 1, { moved: "top-level" }),
+          fork("of-t", "t", 9, { state: "input" }),
+        ],
+      },
+      active: ["p", "  root", "    t", "      p", "      of-t", "  q"],
+    },
+    {
+      name: "puts an outdented promoted-over thread beside the one that passed it",
+      input: {
+        active: [
+          { ...root, moved: "t" },
+          fork("a", "root", 9, { moved: "top-level", created: 1 }),
+          fork("t", "a", 2, { moved: "top-level", created: 2 }),
+        ],
+      },
+      active: ["p", "  t", "    root", "  a"],
+    },
+    {
+      name: "returns what hung under a gone thread to its place by lineage",
+      input: {
+        active: [
+          { ...root, moved: "gone" },
+          fork("a", "root", 2, { moved: "archived" }),
+          fork("b", "a", 1, { moved: "not-known" }),
+        ],
+        elsewhere: [
+          fork("archived", "b", 1, { moved: "top-level", overrides: { archivedAt: atHour(1) } }),
+        ],
+      },
+      active: ["p", "  root", "    a", "      b"],
+    },
+    {
+      name: "shows every thread of a loop of moved ones, opened at the oldest",
+      input: {
+        active: [
+          { ...root, moved: "b", created: 1 },
+          fork("a", "root", 1, { created: 2 }),
+          fork("b", "a", 1, { created: 3 }),
+          fork("c", "b", 1, { created: 4, moved: "d" }),
+          fork("d", "c", 1, { created: 5 }),
+        ],
+      },
+      active: ["p", "  root", "    a", "      b", "  c", "    d"],
+    },
+    {
+      name: "brings a promoted thread back from its parent's settled branch, and lets it keep that one",
+      input: {
+        active: [
+          fork("t", "root", 1, { moved: "top-level" }),
+          fork("of-t", "t", 1),
+          fork("of-root", "root", 1),
+        ],
+        settled: [{ ...root, ...settledBranch, moved: "t" }],
+      },
+      active: ["p", "  t", "    of-t"],
+      settled: ["p", "  (t)", "    root", "      of-root"],
     },
     {
       name: "keeps several outdented threads in sibling order, and chains of them",
@@ -662,7 +756,7 @@ describe("buildSidebarTree", () => {
           fork("b", "a", 4, { moved: "top-level" }),
         ],
       },
-      active: ["p", "  a", "  b"],
+      active: ["p", "  b", "  a"],
     },
     {
       name: "shows what an agent's snooze took, since Snoozed has no row to wake it from",
@@ -1038,8 +1132,12 @@ describe("resolveSidebarTreeActions", () => {
       kind: "fork",
       ...(moves[name] && { moved: moves[name] }),
     })),
+    { id: "b2", root: "root", parent: "b", kind: "fork", ...(moves.b2 && { moved: moves.b2 }) },
     { id: "agent", root: "root", parent: "a", kind: "subagent" },
+    { id: "of-agent", root: "root", parent: "agent", kind: "fork" },
     { id: "chat", root: "root", parent: "a", kind: "side-chat" },
+    { id: "asleep", root: "root", parent: "a", kind: "fork", state: "snoozed" },
+    { id: "done", root: "root", parent: "a", kind: "fork", override: "settled" },
     { id: "alone", root: "gone", parent: "gone", kind: "fork" },
   ];
 
@@ -1047,32 +1145,232 @@ describe("resolveSidebarTreeActions", () => {
     readonly of: string;
     readonly moves?: Readonly<Record<string, string>>;
     readonly without?: string;
-    readonly expected: SidebarTreeActions;
+    readonly expected: Omit<SidebarTreeActions, "promote">;
+    /** The thread that Promote is offered over. */
+    readonly over?: string;
   }>([
-    { of: "c", expected: { outdent: id("a") } },
-    { of: "c", moves: { c: "a" }, expected: { outdent: id("root"), indent: null } },
-    { of: "c", moves: { c: "root" }, expected: { outdent: "top-level", indent: id("a") } },
+    { of: "c", expected: { outdent: id("a") }, over: "b" },
+    { of: "c", moves: { c: "a" }, expected: { outdent: id("root"), indent: null }, over: "a" },
+    {
+      of: "c",
+      moves: { c: "root" },
+      expected: { outdent: "top-level", indent: id("a") },
+      over: "root",
+    },
     { of: "c", moves: { c: "top-level" }, expected: { indent: id("root") } },
-    { of: "a", expected: { outdent: "top-level" } },
+    { of: "a", expected: { outdent: "top-level" }, over: "root" },
     { of: "a", moves: { a: "top-level" }, expected: { indent: null } },
     // The way back follows the outline, not only the lineage.
     { of: "c", moves: { c: "top-level", b: "top-level" }, expected: { indent: null } },
-    { of: "c", moves: { b: "top-level" }, expected: { outdent: "top-level" } },
+    { of: "c", moves: { b: "top-level" }, expected: { outdent: "top-level" }, over: "b" },
     // Its parent went elsewhere since.
-    { of: "c", moves: { c: "a", b: "top-level" }, expected: { outdent: id("root"), indent: null } },
-    { of: "c", without: "b", expected: { outdent: "top-level" } },
+    {
+      of: "c",
+      moves: { c: "a", b: "top-level" },
+      expected: { outdent: id("root"), indent: null },
+      over: "a",
+    },
+    { of: "c", without: "b", expected: { outdent: "top-level" }, over: "root" },
+    // Promoted: Indent would make a loop. Over the root, Outdent gives its default place back.
+    { of: "a", moves: { a: "top-level", root: "a" }, expected: {} },
+    { of: "root", moves: { a: "top-level", root: "a" }, expected: { outdent: null }, over: "a" },
+    // Its origin is above it, so Indent would lead left.
+    {
+      of: "b",
+      moves: { c: "a", b: "c" },
+      expected: { outdent: null },
+      over: "c",
+    },
+    // Indent goes under what it comes from, not under what took that one's place.
+    {
+      of: "b2",
+      moves: { c: "a", b: "c", b2: "a" },
+      expected: { outdent: id("root"), indent: null },
+      over: "a",
+    },
+    // Half of a promote: the parent's end has come, the thread's has not.
+    { of: "root", moves: { root: "a" }, expected: {} },
+    { of: "a", moves: { root: "a" }, expected: { outdent: "top-level" }, over: "root" },
     { of: "root", expected: {} },
     { of: "agent", expected: {} },
     { of: "chat", expected: {} },
+    { of: "of-agent", expected: { outdent: id("a") } },
+    { of: "asleep", expected: { outdent: id("root") } },
+    { of: "done", expected: { outdent: id("root") } },
     { of: "alone", expected: {} },
     { of: "alone", moves: { alone: "top-level" }, expected: {} },
-  ])("$of with moves $moves", ({ of, moves = {}, without, expected }) => {
+  ])("$of with moves $moves", ({ of, moves = {}, without, expected, over }) => {
     const threads = specs(moves)
       .filter((spec) => spec.id !== without)
       .map(thread);
     const find = ({ threadId }: { readonly threadId: ThreadId }) =>
       threads.find((candidate) => candidate.id === threadId);
-    expect(resolveSidebarTreeActions(find({ threadId: id(of) })!, find, none)).toEqual(expected);
+    const { promote, ...positions } = resolveSidebarTreeActions(
+      find({ threadId: id(of) })!,
+      find,
+      none,
+      new Date(atHour(23)),
+    );
+    expect(positions).toEqual(expected);
+    expect(promote?.parentThreadId).toBe(over && id(over));
+  });
+});
+
+describe("moves in the threads tree", () => {
+  /** Mulberry32, so a failing seed repeats. */
+  const randomOf = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  it.each(Array.from({ length: 150 }, (_, seed) => seed))("hold for seed %i", (seed) => {
+    const random = randomOf(seed);
+    const pick = <T>(items: ReadonlyArray<T>): T => items[Math.floor(random() * items.length)]!;
+    const size = 3 + Math.floor(random() * 8);
+    const specs: Spec[] = [{ id: "t0", at: 1, created: 0 }];
+    for (let index = 1; index < size; index += 1) {
+      const parent = pick(specs);
+      const kind = random() < 0.15 ? "subagent" : "fork";
+      const at = 1 + Math.floor(random() * 5);
+      const created = index;
+      specs.push({ id: `t${index}`, root: "t0", parent: parent.id, kind, at, created });
+    }
+    let threads: ReadonlyArray<Thread> = specs.map(thread);
+    const forgotten: Thread[] = [];
+    const find = (ref: { readonly threadId: ThreadId }) =>
+      threads.find(({ id }) => id === ref.threadId);
+    const change = (id: string, rest: Partial<Thread>) => {
+      threads = threads.map((item) => (item.id === id ? { ...item, ...rest } : item));
+    };
+    const actionsOf = (item: Thread) =>
+      resolveSidebarTreeActions(item, find, none, new Date(atHour(23)));
+    const rowsOf = (shown: ReadonlyArray<Thread>) =>
+      buildSidebarTree({
+        threads: shown,
+        places: new Map(
+          shown
+            .filter(
+              (item) =>
+                item.archivedAt === null && item.lineage.relationshipToParent !== "subagent",
+            )
+            .map((item) => [keyFor(item.id), "active" as const]),
+        ),
+        shownSettled: none,
+        openThreadKey: null,
+        scopedProjectKeys: null,
+        groups,
+        delegatedUnderParent: none,
+        agentEnvironmentIds: new Set([local]),
+        workingShelfEnabled: true,
+        settledAgentCounts: new Map(),
+        settledAgentLimit: 2,
+        expandedParents: none,
+        localLastVisitedAtById: {},
+        now: atHour(23),
+      }).active.flatMap(({ rows }) => rows.flatMap((row) => (row.type === "thread" ? [row] : [])));
+    const ownRows = () => rowsOf(threads).filter(({ isContext }) => !isContext);
+    const tree = () =>
+      new Map(ownRows().map((row) => [row.thread.id as string, row.parentKey] as const));
+    const serverAccepts = (item: Thread, treeParent: ThreadTreeParent | null) => {
+      const server = makeThreadTree<Thread>((_near, threadId) => find({ threadId }));
+      const target =
+        treeParent !== null && treeParent !== "top-level" && find({ threadId: treeParent });
+      return (
+        (!target || server.isFrom(item, target.id) || server.isUnder(item, target)) &&
+        !server.makesLoop(item, treeParent)
+      );
+    };
+    const promote = (item: Thread) => {
+      const { promote: promotion } = actionsOf(item);
+      if (promotion === undefined) return null;
+      change(item.id, { treeParent: promotion.treeParent });
+      // A client between the two events still shows every thread.
+      check();
+      change(promotion.parentThreadId, { treeParent: promotion.parentTreeParent });
+      return promotion;
+    };
+    const check = () => {
+      const left = threads.filter(
+        (item) =>
+          item.archivedAt === null &&
+          // An agent with nothing left to hang on has no row.
+          (item.lineage.relationshipToParent !== "subagent" || tree().has(item.id)),
+      );
+      const rows = rowsOf(threads);
+      expect(new Set(rows.map(({ key }) => key)).size).toBe(rows.length);
+      const own = rows.filter(({ isContext }) => !isContext);
+      expect(own.map(({ thread: { id } }) => id).sort()).toEqual(left.map(({ id }) => id).sort());
+      // The order threads are held in does not matter.
+      expect(rowsOf([...threads].reverse())).toEqual(rows);
+      const byKey = new Map(
+        rows.map((row) => [row.isContext ? sidebarTreeContextId("active", row.key) : row.key, row]),
+      );
+      for (const row of rows) {
+        expect(row.depth).toBe(row.parentKey === null ? 0 : byKey.get(row.parentKey)!.depth + 1);
+      }
+      for (const item of left) {
+        const { outdent, indent } = actionsOf(item);
+        if (outdent !== undefined) expect(serverAccepts(item, outdent)).toBe(true);
+        if (indent !== undefined) expect(serverAccepts(item, indent)).toBe(true);
+      }
+    };
+
+    for (let step = 0; step < 25; step += 1) {
+      const before = threads;
+      const item = pick(threads);
+      const action = pick([
+        "promote",
+        "promote",
+        "promote",
+        "outdent",
+        "indent",
+        "archive",
+        "forget",
+        "learn",
+      ] as const);
+      if (action === "forget") {
+        if (threads.length < 3) continue;
+        forgotten.push(item);
+        threads = threads.filter((other) => other !== item);
+      } else if (action === "learn") {
+        threads = [...threads, ...forgotten.splice(0, 1)];
+      } else if (action === "archive") {
+        if (item.lineage.relationshipToParent === "subagent") continue;
+        change(item.id, { archivedAt: item.archivedAt === null ? atHour(1) : null });
+      } else if (item.archivedAt !== null) {
+        continue;
+      } else if (action === "promote") {
+        const treeBefore = tree();
+        const rowsBefore = rowsOf(threads).map(({ key }) => key);
+        const promotion = promote(item);
+        if (promotion === null) continue;
+        const treeAfter = tree();
+        const parentKey = keyFor(promotion.parentThreadId);
+        const ownKey = keyFor(item.id);
+        expect(treeAfter.get(item.id)).toBe(treeBefore.get(promotion.parentThreadId));
+        expect(treeAfter.get(promotion.parentThreadId)).toBe(ownKey);
+        for (const [id, above] of treeBefore) {
+          if (keyFor(id) !== parentKey && id !== item.id) expect(treeAfter.get(id)).toBe(above);
+        }
+        const after = threads;
+        expect(promote(find({ threadId: promotion.parentThreadId })!)).not.toBeNull();
+        expect(tree()).toEqual(treeBefore);
+        expect(rowsOf(threads).map(({ key }) => key)).toEqual(rowsBefore);
+        const atDefault = before.filter(({ treeParent }) => treeParent === null);
+        for (const { id } of atDefault) expect(find({ threadId: id })!.treeParent).toBeNull();
+        threads = after;
+      } else {
+        const treeParent = actionsOf(item)[action];
+        if (treeParent === undefined) continue;
+        const depthOf = () => ownRows().find(({ thread: { id } }) => id === item.id)!.depth;
+        const depth = depthOf();
+        change(item.id, { treeParent });
+        if (action === "outdent") expect(depthOf()).toBe(depth - 1);
+      }
+      check();
+    }
   });
 });
 

@@ -1128,6 +1128,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     confirmAndUnpinThread,
     setThreadAutoSettle,
     setThreadTreeParent,
+    promoteThread,
     turnThreadIntoProject,
     reorderPinnedThread,
     reorderActiveThread,
@@ -2881,7 +2882,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           threadsTreeEnabled &&
           serverConfigs.get(thread.environmentId)?.environment.capabilities.threadTreeParent ===
             true
-            ? resolveSidebarTreeActions(thread, readThreadShell, delegatedUnderParent)
+            ? resolveSidebarTreeActions(thread, readThreadShell, delegatedUnderParent, new Date())
             : {};
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
@@ -3041,6 +3042,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 stackedThreadToast({
                   type: "error",
                   title: "Failed to move thread",
+                  description: error instanceof Error ? error.message : "An error occurred.",
+                }),
+              );
+            }
+            return;
+          }
+          case "promote": {
+            if (treeActions.promote === undefined) return;
+            const result = await promoteThread(threadRef, treeActions.promote);
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: "Failed to promote thread",
                   description: error instanceof Error ? error.message : "An error occurred.",
                 }),
               );

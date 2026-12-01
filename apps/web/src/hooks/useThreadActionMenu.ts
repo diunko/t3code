@@ -87,6 +87,7 @@ export function useThreadActionMenu(input: {
     confirmAndUnpinThread,
     setThreadAutoSettle,
     setThreadTreeParent,
+    promoteThread,
     archiveThread,
     deleteThread,
     markThreadUnread,
@@ -140,7 +141,7 @@ export function useThreadActionMenu(input: {
       const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
       const treeActions =
         threadsTreeEnabled && readEnvironmentSupportsThreadTreeParent(threadRef.environmentId)
-          ? resolveSidebarTreeActions(thread, readThreadShell, readDelegatedUnderParent())
+          ? resolveSidebarTreeActions(thread, readThreadShell, readDelegatedUnderParent(), now)
           : {};
       const items = buildThreadActionMenuItems({
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
@@ -261,6 +262,12 @@ export function useThreadActionMenu(input: {
           await reportFailure("Failed to move thread", () =>
             setThreadTreeParent(threadRef, treeParent),
           );
+          return;
+        }
+        case "promote": {
+          const { promote } = treeActions;
+          if (promote === undefined) return;
+          await reportFailure("Failed to promote thread", () => promoteThread(threadRef, promote));
           return;
         }
         case "rename":

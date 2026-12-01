@@ -175,6 +175,9 @@ Threads stay where they are until you move them. Use a fork's menu in the sideba
 - **Outdent** moves it one level left, right after the thread it was under, with everything under it. Use
   it for follow-up work that is no longer a side experiment.
 - **Indent** moves it one level back, at most to the thread it came from.
+- **Promote** swaps it with the thread it is under, which becomes the first one under it. Everything else
+  keeps its place. Use it when a side experiment becomes the main thread. Promote again to climb further,
+  or promote the other thread to undo it; un-settle that one first if it is settled.
 
 Settling or snoozing a thread in the tree takes everything under it along, and un-settling or waking it
 brings everything back. To keep a fork while you put its parent away, outdent it first.

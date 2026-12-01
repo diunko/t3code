@@ -37,7 +37,10 @@ function recordEffect(action: string) {
 }
 
 vi.mock("../components/Sidebar.tree", () => ({
-  resolveSidebarTreeActions: () => ({ indent: null }),
+  resolveSidebarTreeActions: () => ({
+    indent: null,
+    promote: { parentThreadId: "parent", treeParent: "top-level", parentTreeParent: "thread" },
+  }),
 }));
 vi.mock("../components/CustomSnoozeDialog", () => ({ requestCustomSnooze: vi.fn() }));
 vi.mock("react", () => ({
@@ -141,6 +144,7 @@ vi.mock("./useThreadActions", () => ({
         "archiveThread",
         "deleteThread",
         "setThreadTreeParent",
+        "promoteThread",
       ].map((action) => [
         action,
         async () => {
@@ -192,23 +196,26 @@ describe("thread menu permissions", () => {
   );
 
   it.each([
-    { threadsTree: true, supportsTreeParent: true, offered: ["indent"] },
-    { threadsTree: false, supportsTreeParent: true, offered: [] },
-    { threadsTree: true, supportsTreeParent: false, offered: [] },
-  ])(
-    "tree $threadsTree on a server with support $supportsTreeParent offers $offered",
-    async ({ offered, ...setup }) => {
+    { threadsTree: true, supportsTreeParent: true, pick: "indent", effect: "setThreadTreeParent" },
+    { threadsTree: true, supportsTreeParent: true, pick: "promote", effect: "promoteThread" },
+    { threadsTree: false, supportsTreeParent: true, pick: "promote", effect: null },
+    { threadsTree: true, supportsTreeParent: false, pick: "promote", effect: null },
+  ] as const)(
+    "tree $threadsTree on a server with support $supportsTreeParent: $pick does $effect",
+    async ({ pick, effect, ...setup }) => {
       Object.assign(state, setup);
       state.granted.add("secondary");
       state.show.mockImplementation(async (items) => {
-        if (items.every(({ id }) => id !== "indent")) state.completed.resolve();
-        return items.some(({ id }) => id === "indent") ? "indent" : null;
+        if (items.every(({ id }) => id !== pick)) state.completed.resolve();
+        return items.some(({ id }) => id === pick) ? pick : null;
       });
       createMenu().openMenu(position);
       await state.completed.promise;
       const ids = state.show.mock.calls[0]![0].map((item) => item.id);
-      expect(ids.filter((id) => ["outdent", "indent"].includes(id))).toEqual(offered);
-      expect(state.effects).toEqual(offered.length === 0 ? [] : ["setThreadTreeParent"]);
+      expect(ids.filter((id) => ["outdent", "indent", "promote"].includes(id))).toEqual(
+        effect === null ? [] : ["indent", "promote"],
+      );
+      expect(state.effects).toEqual(effect === null ? [] : [effect]);
     },
   );
 

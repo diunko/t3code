@@ -47,6 +47,7 @@ import {
   reorderPinnedThread,
   reorderActiveThread,
   setThreadAutoSettle,
+  promoteThread,
   setThreadTreeParent,
   settleThread,
   snoozeThread,
@@ -211,6 +212,12 @@ export function createThreadEnvironmentAtoms<R, E>(
     setTreeParent: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-tree-parent",
       execute: setThreadTreeParent,
+      scheduler,
+      concurrency,
+    }),
+    promote: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:promote",
+      execute: promoteThread,
       scheduler,
       concurrency,
     }),
@@ -404,6 +411,8 @@ export function createThreadEnvironmentAtoms<R, E>(
   return {
     ...commands,
     snapshotAtom: optimistic.snapshotAtom,
+    /** Rows outside the snapshot, with what is pending on them. */
+    withPendingAtom: optimistic.withPendingAtom,
     settle: optimistic.wrap(commands.settle, (thread, input, now, accepted) =>
       !accepted &&
       (thread.pendingRuntimeRequest !== null ||
@@ -460,6 +469,14 @@ export function createThreadEnvironmentAtoms<R, E>(
       ...thread,
       treeParent: input.treeParent,
     })),
+    promote: optimistic.wrap(
+      commands.promote,
+      (thread, input) => ({
+        ...thread,
+        treeParent: thread.id === input.threadId ? input.treeParent : input.parentTreeParent,
+      }),
+      (input) => [input.threadId, input.parentThreadId],
+    ),
     pin: optimistic.wrap(commands.pin, (thread, input, now) => ({
       ...thread,
       pinnedAt: thread.pinnedAt ?? now,

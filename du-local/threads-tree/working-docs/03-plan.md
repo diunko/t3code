@@ -8,10 +8,14 @@
 | Agents, Settled as a mirror, ghosts for agents | `8090edf722`, `6d31ec9504`, `217c55d541` | Keep, simplify the rules |
 | Lead and nest | `1f75e48255`, `53fa751bd1` (not pushed) | Replaced by the outline |
 | The outline (A) | `e1ce4d35ff`, `411c703c63`, `5ddd0e4c06` (not pushed) | Built; the first two reviewed |
+| Promote (A2) | `feat: promote a thread over its parent in the threads tree` (not pushed) | Built; not reviewed |
 
 **Seen working:** a render of the sidebar with made-up threads, dark and light, moved and settled through
 its right-click menu. The dev data, read from a copy: the old lead and nest rows and events load, and
 all active forks with settled ancestors show under them.
+
+**Promote seen working:** the real app on an in-process environment: three promotes over a settled ghost
+root and back, dark and light, through the right-click menu.
 
 **Seen on the real dev server:** the outline with ghosts over old settled parents; Outdent, Indent, and
 settling and un-settling a whole branch, on the Harbor Lights test threads.
@@ -28,7 +32,7 @@ settling and un-settling a whole branch, on the Harbor Lights test threads.
    settle and snooze take an optional "with branch"; un-settle and un-snooze end them, auto-settle leaves
    them unset. Keep the capability check, with a new capability name.
 3. **Tree building:** one outline per project from tree parents; ghosts for every missing ancestor; the
-   section table and rule 6; honest depth. Remove families, `pickLead`, forks-under-lead, nested rules and
+   section table and rule 7; honest depth. Remove families, `pickLead`, forks-under-lead, nested rules and
    the cap. Expect `Sidebar.tree.ts` to shrink.
 4. **Menus:** Outdent and Indent replace Make lead, Nest and Unnest.
 5. **Agent reads:** they treat any settled parent as taking its agents along today; follow the branch
@@ -75,6 +79,12 @@ restarts; touching `apps/web/vite.config.ts` restarts it.
 
 ## Known gaps
 
+- A thread promoted or outdented out of a settled branch can auto-settle right away when it is idle for long.
+- The latest promoted-over thread isn't always first when the threads passed aren't in one line. Their
+  order can't be told from the links alone.
+- Outdented onto a level that has no lineage with it, a thread can pass for a promoted-over one when what
+  it came from is elsewhere.
+- A server with the outline but without Promote still offers it; the command fails and the rows go back.
 - Archiving the top of a settled branch lets its forks go: they return to the active tree.
 - A fork between a thread and its root that is archived doesn't hold its level: the thread goes to the
   root's level, not to the next ancestor's, unless this client still holds the archived one.

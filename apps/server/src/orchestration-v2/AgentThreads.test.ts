@@ -172,6 +172,38 @@ describe("selectOpenAgentThreads", () => {
       ancestors: ["place"],
     },
     {
+      name: "follows a promote: a settled branch takes what it was promoted over",
+      rows: [
+        row("root", { moved: "promoted" }),
+        row("promoted", { parent: "root", kind: "fork", moved: "top-level", branch: true }),
+        row("delegate", { parent: "root" }),
+        row("kept", { parent: "delegate", override: "active" }),
+      ],
+      agents: ["kept"],
+      ancestors: ["delegate", "promoted"],
+    },
+    {
+      name: "brings the settled parent that a thread was promoted over, and what hangs above both",
+      rows: [
+        row("root", { override: "settled" }),
+        row("parent", { parent: "root", kind: "fork", override: "settled", moved: "promoted" }),
+        row("promoted", { parent: "parent", kind: "fork", moved: "root" }),
+        row("of-parent", { parent: "parent" }),
+      ],
+      agents: ["of-parent"],
+      ancestors: ["parent", "root"],
+    },
+    {
+      name: "survives a loop of moved threads",
+      rows: [
+        row("root", { override: "settled", moved: "fork" }),
+        row("fork", { parent: "root", kind: "fork", override: "settled" }),
+        row("delegate", { parent: "fork" }),
+      ],
+      agents: ["delegate"],
+      ancestors: ["fork", "root"],
+    },
+    {
       name: "brings the finished agents that live ones run under",
       rows: [
         row("root"),

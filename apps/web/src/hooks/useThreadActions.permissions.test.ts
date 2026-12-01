@@ -91,6 +91,7 @@ vi.mock("../state/threads", () => ({
       "unpin",
       "reorderPin",
       "setTreeParent",
+      "promote",
       "snooze",
       "unsnooze",
       "stopSession",
@@ -231,6 +232,15 @@ const operations = [
     name: "setTreeParent",
     run: (actions: ThreadActions, ref: ScopedThreadRef) =>
       actions.setThreadTreeParent(ref, "top-level"),
+  },
+  {
+    name: "promote",
+    run: (actions: ThreadActions, ref: ScopedThreadRef) =>
+      actions.promoteThread(ref, {
+        parentThreadId: ThreadId.make("parent"),
+        treeParent: "top-level",
+        parentTreeParent: ref.threadId,
+      }),
   },
 ] as const;
 

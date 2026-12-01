@@ -16,15 +16,17 @@ Top to bottom: pinned rows, the active tree, Working, Snoozed, Settled. Active, 
 
 ## Position
 
-- **Tree parent:** the thread's lineage parent, unless the user moved it. A moved thread stores one of
-  its lineage ancestors, or "top level". So positions can't form a cycle.
+- **Tree parent:** the thread's lineage parent, unless the user moved it. A moved thread stores a thread
+  of its lineage tree, or "top level". A promoted-over thread sits under the one that took its place.
+- **No loops:** a move that would make one is refused. Threads that are archived or not known can still
+  leave one; every walk is guarded against it. The loop opens at its oldest moved thread, at the top level.
 - **Outdent** sets it to the current tree parent's own tree parent, or top level. **Indent** moves it one
   level back along its real parent's own path, at most to that parent; straight there when the parent
-  has moved elsewhere since.
+  has moved elsewhere since. It skips levels on that path that aren't in the thread's lineage.
 - **The branch moves along,** since children hang off the bullet.
 - **If the tree parent is deleted, archived or not known,** the nearest existing lineage ancestor of it is
-  used, otherwise top level. Past one this side doesn't hold, that is the lineage's root. The stored
-  choice isn't changed.
+  used, otherwise top level. Past one this side doesn't hold, that is the lineage's root. A tree parent
+  that isn't a lineage ancestor: the thread's place by lineage. The stored choice isn't changed.
 - **Offered on forks,** and Outdent on a promoted-over root. Not on subagents, delegates or side chats.
 
 ### Promote
@@ -45,17 +47,21 @@ G                 G
 ```
 
 - **T's children stay with T; P's other children stay with P.** G's other children are untouched.
-- **Promoted-over threads come first** among T's children, the latest first, for good. No stored order:
-  a thread under something that isn't in its lineage was put there by a promote. The others follow in
-  the usual order, also when one of them needs the user.
+- **Promoted-over threads come first** among T's children, the latest first, for good. The others follow
+  in the usual order, also when one of them needs the user. No stored order: such a thread comes before
+  T in the lineage, or has no lineage with T and wasn't outdented. "Latest" is the one highest in the
+  lineage, which holds while a thread climbs its own line. What was outdented from them comes right after.
 - **Threads outdented from P** stay at their level, right after T.
 - **Undo is promoting P:** it gives back exactly the tree before.
 - **Again and again** climbs one level each time. At the top level there's nothing to promote over.
-- **Who:** a fork, over a root or a fork, shown as a row or a ghost. Not agents or side chats, nor over
-  them. Not while T is settled, snoozed or archived: what hangs under T would go along with it.
+- **Who:** a fork or a promoted-over root, over a root or a fork, shown as a row or a ghost. Not agents
+  or side chats, nor over them. Not while T is settled, snoozed or archived: what hangs under T would go
+  along with it.
 - **Settle and snooze follow the new tree.** If P had taken T along, T and its children come back, and P
   stays away.
-- **Outdent** on P moves it out beside T. **Indent** is offered only where it makes no loop.
+- **Outdent** on P moves it out beside T. **Indent** is offered only where it makes no loop, and not
+  where the real parent is above the thread already.
+- **A settled P** can't be promoted back; un-settle it first.
 - **If T is archived or deleted,** what hung under it returns to its place by lineage.
 - **New forks** hang under the thread they were forked from, wherever it is.
 - **Two devices:** the command names the parent it swaps with; if that's no longer T's parent, it's refused.

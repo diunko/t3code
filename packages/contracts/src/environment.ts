@@ -119,7 +119,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadPinReorder: Schema.optionalKey(Schema.Boolean),
   threadActiveReorder: Schema.optionalKey(Schema.Boolean),
   threadAutoSettleOptOut: Schema.optionalKey(Schema.Boolean),
-  /** Accepts `thread.tree-parent.set`, and `withBranch` on settle and snooze. */
+  /** Accepts `thread.tree-parent.set`, `thread.tree-promote`, and `withBranch` on settle and snooze. */
   threadTreeParent: Schema.optionalKey(Schema.Boolean),
   threadProjectFromScratch: Schema.optionalKey(Schema.Boolean),
   threadTitleRegeneration: Schema.optionalKey(Schema.Boolean),

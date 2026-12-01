@@ -477,8 +477,8 @@ const OrchestrationV2ThreadForkCompactionJson = Schema.Struct({
 });
 
 /**
- * Where the user moved a thread in the threads tree: under one of its lineage ancestors, or to the
- * top level. Absent or null is the default, under the thread it came from.
+ * Where the user moved a thread in the threads tree: under another one of its lineage tree, or to
+ * the top level. Absent or null is the default, under the thread it came from.
  */
 export const ThreadTreeParent = Schema.Union([Schema.Literal("top-level"), ThreadId]);
 export type ThreadTreeParent = typeof ThreadTreeParent.Type;
@@ -3177,6 +3177,13 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     treeParent: Schema.NullOr(ThreadTreeParent),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.tree-promote"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    /** The thread it trades places with; refused when that is no longer its tree parent. */
+    parentThreadId: ThreadId,
   }),
   Schema.Struct({
     type: Schema.Literal("thread.visit"),

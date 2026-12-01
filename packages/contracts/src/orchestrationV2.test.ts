@@ -447,8 +447,8 @@ describe("orchestration V2 contracts", () => {
   });
 });
 
-describe("thread open stats", () => {
-  it("reads a thread whose open stats this build cannot read, without them", () => {
+describe("optional thread shell fields", () => {
+  it("reads a thread from a build without them, or with values this build cannot read", () => {
     const shell = {
       id: "thread-test",
       projectId: "project-test",
@@ -484,6 +484,11 @@ describe("thread open stats", () => {
     const opens = { openedAt: 1, score: 1, picks: [{ query: "upl", at: 1 }] };
     expect(decode({ ...shell, opens }).opens).toEqual(opens);
     expect(decode({ ...shell, opens: { openedAt: "2026-10-01", score: 1 } }).opens).toBeNull();
+    expect(decode(shell)).not.toHaveProperty("leadAt");
+    expect(decode(shell)).not.toHaveProperty("nested");
+    const arranged = decode({ ...shell, leadAt: "2026-10-02T00:00:00.000Z", nested: true });
+    expect(DateTime.formatIso(arranged.leadAt!)).toBe("2026-10-02T00:00:00.000Z");
+    expect(arranged.nested).toBe(true);
   });
 });
 

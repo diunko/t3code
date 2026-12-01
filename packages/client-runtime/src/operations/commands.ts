@@ -435,6 +435,7 @@ function simpleThreadCommand(
     | "thread.settle"
     | "thread.pin"
     | "thread.unpin"
+    | "thread.lead.set"
     | "thread.guest-share.close",
   input: ThreadCommandInput,
 ) {
@@ -534,6 +535,26 @@ export const setThreadAutoSettle = Effect.fn("EnvironmentCommands.setThreadAutoS
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     enabled: input.enabled,
+  });
+});
+
+export const makeThreadLead = Effect.fn("EnvironmentCommands.makeThreadLead")(function* (
+  input: ThreadCommandInput,
+) {
+  return yield* simpleThreadCommand("thread.lead.set", input);
+});
+
+export interface SetThreadNestedInput extends ThreadCommandInput {
+  readonly nested: boolean;
+}
+export const setThreadNested = Effect.fn("EnvironmentCommands.setThreadNested")(function* (
+  input: SetThreadNestedInput,
+) {
+  return yield* dispatch({
+    type: "thread.nested.set",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    nested: input.nested,
   });
 });
 

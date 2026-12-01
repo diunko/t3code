@@ -25,6 +25,7 @@ import {
   type GuestMessageId,
   isCompactionCommandMessage,
   isOrchestrationV2WorkActive,
+  isListedThreadLineage,
   isProviderNativeSubagentThread,
   MessageId,
   type NodeId,
@@ -570,6 +571,8 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.pin.reorder":
     case "thread.active.reorder":
     case "thread.tag.set":
+    case "thread.lead.set":
+    case "thread.nested.set":
     case "thread.visit":
     case "thread.mark-unread":
     case "thread.metadata.update":
@@ -3257,6 +3260,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.unpin"
           | "thread.pin.reorder"
           | "thread.tag.set"
+          | "thread.lead.set"
+          | "thread.nested.set"
           | "thread.active.reorder"
           | "thread.mark-unread"
           | "thread.metadata.update"
@@ -3405,6 +3410,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.type === "thread.unpin" ||
         command.type === "thread.pin.reorder" ||
         command.type === "thread.active.reorder" ||
+        command.type === "thread.lead.set" ||
+        command.type === "thread.nested.set" ||
         command.type === "thread.pull-request.sync") &&
       thread.archivedAt !== null
     ) {
@@ -3412,6 +3419,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: `Thread ${command.threadId} is archived.`,
+      });
+    }
+    if (
+      (command.type === "thread.lead.set" && !isListedThreadLineage(thread.lineage)) ||
+      (command.type === "thread.nested.set" &&
+        !(isListedThreadLineage(thread.lineage) && thread.lineage.relationshipToParent === "fork"))
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause:
+          command.type === "thread.lead.set"
+            ? `Thread ${command.threadId} stays with its parent and cannot lead.`
+            : `Thread ${command.threadId} is not a fork and cannot be nested.`,
       });
     }
     // Reject reorder after unpin so a raced request cannot restore a cleared pin.
@@ -3824,6 +3845,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : current.filter((tag) => tag !== command.tag),
           };
         }
+        // Where a thread sits in the sidebar is not activity, so updatedAt stays.
+        case "thread.lead.set":
+          return { ...thread, leadAt: now };
+        case "thread.nested.set":
+          return { ...thread, nested: command.nested };
         case "thread.mark-unread": {
           // Retire the wake before rewinding the visit, preserving its settlement timer.
           const snoozeExpired =
@@ -4197,6 +4223,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.active-reordered" as const;
         case "thread.tag.set":
           return "thread.tags-updated" as const;
+        case "thread.lead.set":
+        case "thread.nested.set":
+          return "thread.tree-updated" as const;
         case "thread.mark-unread":
           return "thread.marked-unread" as const;
         case "thread.metadata.update":
@@ -13707,6 +13736,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.pin.reorder":
       case "thread.active.reorder":
       case "thread.tag.set":
+      case "thread.lead.set":
+      case "thread.nested.set":
       case "thread.mark-unread":
       case "thread.metadata.update":
       case "thread.pull-request.link":

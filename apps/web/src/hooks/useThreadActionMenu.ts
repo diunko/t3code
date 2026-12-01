@@ -15,6 +15,7 @@ import {
 } from "@t3tools/contracts";
 import { useRouter } from "@tanstack/react-router";
 
+import { resolveSidebarTreeActions } from "../components/Sidebar.tree";
 import { pickSnoozePreset, resolveSnoozePresets } from "../components/Sidebar.snooze";
 import {
   buildThreadActionMenuItems,
@@ -28,9 +29,12 @@ import { threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
 import {
+  readDelegatedUnderParent,
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
+  readEnvironmentSupportsThreadTreeIntent,
   readThreadShell,
+  readThreadShells,
   useProjects,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
@@ -45,7 +49,7 @@ import { buildPhysicalToLogicalProjectKeyMap } from "../sidebarProjectGrouping";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
-import { useClientSettings } from "./useSettings";
+import { useClientSettings, useThreadsTreeSidebarEnabled } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
 function failureToast(title: string, error: unknown) {
@@ -83,6 +87,8 @@ export function useThreadActionMenu(input: {
     pinThread,
     confirmAndUnpinThread,
     setThreadAutoSettle,
+    makeThreadLead,
+    setThreadNested,
     archiveThread,
     deleteThread,
     markThreadUnread,
@@ -92,6 +98,7 @@ export function useThreadActionMenu(input: {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
+  const threadsTreeEnabled = useThreadsTreeSidebarEnabled();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
@@ -148,6 +155,15 @@ export function useThreadActionMenu(input: {
         supports,
         snoozePresets,
         canShareWithGuest,
+        treeActions:
+          threadsTreeEnabled && readEnvironmentSupportsThreadTreeIntent(threadRef.environmentId)
+            ? resolveSidebarTreeActions({
+                thread,
+                threads: readThreadShells(),
+                hasThread: (ref) => readThreadShell(ref)?.archivedAt === null,
+                delegatedUnderParent: readDelegatedUnderParent(),
+              })
+            : null,
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
       });
       const clicked = await settlePromise(() => api.contextMenu.show(items, position));
@@ -243,6 +259,15 @@ export function useThreadActionMenu(input: {
           await reportFailure("Failed to update auto-settle", () =>
             setThreadAutoSettle(threadRef, action === "auto-settle:enabled"),
           );
+          return;
+        case "make-lead":
+          await reportFailure("Failed to make lead", () => makeThreadLead(threadRef));
+          return;
+        case "nest":
+          await reportFailure("Failed to nest thread", () => setThreadNested(threadRef, true));
+          return;
+        case "unnest":
+          await reportFailure("Failed to unnest thread", () => setThreadNested(threadRef, false));
           return;
         case "rename":
           onStartRename();

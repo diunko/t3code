@@ -10,9 +10,10 @@ not the Boring sidebar: the Working section stays, at the bottom. [02](./02-disp
 **Facts exist already** on every thread: `lineage.rootThreadId` (the family), `parentThreadId`,
 `relationshipToParent` (`fork` or `subagent`), `sideChat`, and `forkedFrom` (the run it branched at).
 
-**Intent is new, and set only by the user.** Two optional thread fields, stored on the server:
-- **lead:** this member is the family's top line. By default it's the root.
-- **nested:** this fork is a sub-exploration of its parent.
+**Intent is set only by the user.** Two optional thread fields, stored on the server:
+- **lead** (`leadAt`): when the user made this member the family's top line. The latest in the family
+  leads; with none, the root does.
+- **nested** (`nested`): this fork is a sub-exploration of its parent.
 
 Nothing moves by itself. A compacted fork is an ordinary fork until the user promotes it.
 
@@ -20,7 +21,7 @@ Nothing moves by itself. A compacted fork is an ordinary fork until the user pro
 
 | Thread | Place | User can change it |
 |---|---|---|
-| Lead (default: root) | The family's left edge | **Make lead** on any listed member |
+| Lead (default: root) | The family's left edge | **Make lead** on the root or a fork |
 | Fork, compacted or not | One step under the lead, however deep its history | **Nest under parent** / **Unnest** |
 | Nested fork | One step under its own parent | |
 | Subagent, side chat | One step under its own parent | No |
@@ -42,6 +43,7 @@ Active, Working and Settled show the same tree: project, family, member. Section
 | Agents and side chats of a settled parent | Settled with it, and back if it's un-settled. **A display rule: nothing is written** |
 | Forks of a settled parent | Stay where they are |
 | An agent the user un-settled ("Keep open") | Active tree, even under a settled parent |
+| Nested fork | Its parent's section, see "Lead and nested" |
 | Archived | Hidden |
 
 A running or needs-you agent of a settled parent still shows in Working or the active tree.
@@ -56,9 +58,34 @@ A running or needs-you agent of a settled parent still shows in Working or the a
   that is working. No bulk actions.
 - **Pinned:** only that thread, at the top, outside its family. Its agents and side chats show in the
   tree under it as a context parent.
-- **Nested forks** (step 3) stay with their parent.
 - **Settled** stays collapsed by default. Under each parent, the newest few agents show and "N more"
   loads the rest on click; the browser never receives hundreds up front.
+
+## Lead and nested
+
+- **Lead:** the family's latest choice, among the threads this client lists (not archived, deleted or
+  hidden). While it is settled, snoozed, pinned or in another section, the root stands in; without the
+  root, the most recent thread. An earlier choice doesn't come back. A lead shown as a context parent
+  still leads that section, as a root does.
+- **A nested fork that becomes lead** leads, and its flag waits: it's nested again when another thread
+  is made lead. A lead offers neither Nest nor Unnest.
+- **A nested fork's section,** first rule that matches:
+
+| When | Where |
+|---|---|
+| Itself pinned, snoozed or settled | There, as any thread. Settled shows its parent as context |
+| It asks, failed, or has a fresh result | Active tree, under its parent |
+| Its parent is settled, and it works | Working, under its parent |
+| Its parent is settled, and the user kept it open | Active tree, under its parent |
+| Its parent is settled | Settled, with it. A display rule: nothing is written, and it isn't counted |
+| Its parent is snoozed, or a finished agent | Its own section, under its parent as context |
+| Otherwise | Its parent's section, working or not |
+
+- Its agents and side chats go with it, as with any parent.
+- **Its parent is missing** (deleted, archived, hidden, not loaded) or its lineage loops: an ordinary
+  fork, under the lead.
+- A nested fork that goes along with a settled parent shows while its shelf shows the parent, and
+  always while it's the open thread.
 
 ## Ordering
 

@@ -90,6 +90,8 @@ vi.mock("../state/threads", () => ({
       "pin",
       "unpin",
       "reorderPin",
+      "makeLead",
+      "setNested",
       "snooze",
       "unsnooze",
       "stopSession",
@@ -101,6 +103,7 @@ vi.mock("../state/vcs", () => ({
 }));
 vi.mock("../state/entities", () => ({
   readEnvironmentServerConfigLoaded: () => true,
+  readEnvironmentSupportsThreadTreeIntent: () => true,
   readThreadShell: (ref: ScopedThreadRef) =>
     state.threads.find(
       (thread) => thread.environmentId === ref.environmentId && thread.id === ref.threadId,
@@ -223,6 +226,14 @@ const operations = [
   {
     name: "reorderPin",
     run: (actions: ThreadActions, ref: ScopedThreadRef) => actions.reorderPinnedThread(ref, "b"),
+  },
+  {
+    name: "makeLead",
+    run: (actions: ThreadActions, ref: ScopedThreadRef) => actions.makeThreadLead(ref),
+  },
+  {
+    name: "setNested",
+    run: (actions: ThreadActions, ref: ScopedThreadRef) => actions.setThreadNested(ref, true),
   },
 ] as const;
 

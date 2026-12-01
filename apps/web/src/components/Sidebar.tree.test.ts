@@ -9,6 +9,7 @@ import {
   buildSidebarTree,
   type SidebarTreePlace,
   isSidebarTreeMarkProminent,
+  resolveSidebarTreeActions,
   resolveSidebarTreeMark,
   resolveSidebarTreeRowKey,
 } from "./Sidebar.tree";
@@ -31,6 +32,9 @@ type Spec = {
   readonly native?: true;
   readonly live?: true;
   readonly override?: "settled" | "active";
+  /** Hour the user made it lead. */
+  readonly lead?: number;
+  readonly nested?: true;
   readonly overrides?: Partial<Thread>;
 };
 
@@ -79,6 +83,8 @@ function thread(spec: Spec): Thread {
         }
       : {}),
     settledOverride: spec.override ?? null,
+    leadAt: spec.lead === undefined ? null : atHour(spec.lead),
+    nested: spec.nested ?? false,
     ...spec.overrides,
   });
   return {
@@ -139,6 +145,7 @@ type BuildInput = {
   readonly agentEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly settledAgentCounts?: Readonly<Record<string, number>>;
   readonly expanded?: readonly string[];
+  readonly open?: string;
 };
 
 function build(input: BuildInput) {
@@ -183,6 +190,7 @@ function build(input: BuildInput) {
     ),
     settledAgentLimit: 2,
     expandedParents: new Set((input.expanded ?? []).map((id) => keyFor(id))),
+    openThreadKey: input.open === undefined ? null : keyFor(input.open),
     localLastVisitedAtById: {},
     now: atHour(23),
   });
@@ -529,6 +537,202 @@ describe("buildSidebarTree", () => {
       },
       active: ["p", "  root", "    task"],
     },
+    {
+      name: "puts the user's latest lead at the edge, agents staying with their own parent",
+      input: {
+        active: [
+          fork("old-lead", "root", 2, { lead: 1 }),
+          fork("lead", "old-lead", 3, { lead: 2 }),
+          root,
+        ],
+        members: [child("agent", "root", "subagent"), child("lead-agent", "lead", "subagent")],
+      },
+      active: ["p", "  lead", "    old-lead", "    root", "      agent", "    lead-agent"],
+    },
+    {
+      name: "puts the root back as lead once it is chosen last",
+      input: { active: [fork("fork", "root", 3, { lead: 1 }), { ...root, lead: 2 }] },
+      active: ["p", "  root", "    fork"],
+    },
+    {
+      name: "breaks a tie between leads by id",
+      input: {
+        active: [fork("a", "root", 3, { lead: 1 }), fork("b", "root", 2, { lead: 1 }), root],
+      },
+      active: ["p", "  b", "    a", "    root"],
+    },
+    {
+      name: "replaces a settled lead on screen, by the root and not by an earlier choice",
+      input: {
+        active: [fork("old-lead", "root", 9, { lead: 1 }), root],
+        settled: [fork("lead", "root", 2, { lead: 2, override: "settled" })],
+      },
+      active: ["p", "  root", "    old-lead"],
+      settled: ["p", "  lead"],
+    },
+    {
+      name: "attaches a family to a lead shown as context, as to a root",
+      input: {
+        active: [fork("lead", "root", 1, { lead: 1 })],
+        working: [fork("busy", "root", 2)],
+        members: [child("agent", "lead", "subagent", 0, { live: true })],
+      },
+      active: ["p", "  lead"],
+      working: ["p", "  (lead)", "    busy", "    agent"],
+    },
+    {
+      name: "leads the family without its root, and an unknown lead is no lead",
+      input: {
+        active: [
+          fork("a", "gone", 2, { root: "gone", lead: 1 }),
+          fork("b", "gone", 4, { root: "gone" }),
+        ],
+        elsewhere: [fork("archived", "gone", 9, { root: "gone", lead: 5 })],
+      },
+      active: ["p", "  a", "    b"],
+    },
+    {
+      name: "ignores a lead choice on a thread that shows under its parent",
+      input: { active: [root], members: [child("agent", "root", "subagent", 0, { lead: 1 })] },
+      active: ["p", "  root", "    agent"],
+    },
+    {
+      name: "nests forks under their own parent, under forks too, up to three steps",
+      input: {
+        active: [
+          root,
+          fork("a", "root", 5),
+          fork("b", "a", 4, { nested: true }),
+          fork("c", "b", 3, { nested: true }),
+          fork("d", "c", 2, { nested: true }),
+          fork("plain", "a", 1),
+        ],
+        members: [child("agent", "b", "subagent")],
+      },
+      active: [
+        "p",
+        "  root",
+        "    a",
+        "      b",
+        "        c",
+        "        d",
+        "        agent",
+        "    plain",
+      ],
+    },
+    {
+      name: "shows a nested fork at the edge while it leads, its parent under it",
+      input: {
+        active: [
+          root,
+          fork("a", "root", 5),
+          fork("b", "a", 4, { nested: true, lead: 1 }),
+          fork("c", "b", 3, { nested: true }),
+        ],
+      },
+      active: ["p", "  b", "    a", "    c", "    root"],
+    },
+    {
+      name: "keeps a nested fork in its parent's section, whether it works or rests",
+      input: {
+        active: [root, fork("a", "root", 5), fork("resting", "busy", 4, { nested: true })],
+        working: [fork("busy", "root", 3), fork("running", "a", 2, { nested: true, live: true })],
+        members: [child("chat", "resting", "side-chat")],
+      },
+      active: ["p", "  root", "    a", "      running"],
+      working: ["p", "  busy", "    resting", "      chat"],
+    },
+    {
+      name: "shows a nested fork that asks, failed or has news in the active tree",
+      input: {
+        active: [
+          fork("asking", "busy", 4, { nested: true, state: "input" }),
+          fork("failed", "busy", 3, { nested: true, state: "failed" }),
+          fork("fresh", "old", 2, { nested: true, state: "unread" }),
+        ],
+        working: [fork("busy", "root", 5)],
+        settled: [
+          { ...root, override: "settled" },
+          fork("old", "root", 1, { override: "settled" }),
+        ],
+      },
+      active: ["p", "  (busy)", "    asking", "    failed", "    (old)", "      fresh"],
+      working: ["p", "  busy"],
+      settled: ["p", "  root", "    old"],
+    },
+    {
+      name: "takes a settled parent's nested forks along, with their own agents",
+      input: {
+        active: [
+          fork("along", "root", 5, { nested: true }),
+          fork("kept", "root", 4, { nested: true, override: "active" }),
+          fork("deep", "along", 3, { nested: true }),
+          fork("plain", "root", 2),
+        ],
+        working: [fork("busy", "root", 6, { nested: true, live: true })],
+        settled: [{ ...root, override: "settled" }],
+        members: [child("agent", "along", "subagent")],
+      },
+      active: ["p", "  (root)", "    kept", "    plain"],
+      working: ["p", "  (root)", "    busy"],
+      settled: ["p", "  root", "    along", "      deep", "      agent"],
+    },
+    {
+      name: "settles a nested fork by itself, with its parent as context",
+      input: {
+        active: [root],
+        settled: [fork("done", "root", 5, { nested: true, override: "settled" })],
+      },
+      active: ["p", "  root"],
+      settled: ["p", "  (root)", "    done"],
+    },
+    {
+      name: "hides what goes along with a settled parent its shelf does not show, but the open thread",
+      input: {
+        settledUnshown: [{ ...root, override: "settled" }],
+        active: [
+          fork("along", "root", 5, { nested: true }),
+          fork("open", "root", 4, { nested: true }),
+          fork("deep", "along", 3, { nested: true }),
+        ],
+        open: "open",
+      },
+      settled: ["p", "  open"],
+    },
+    {
+      name: "keeps a nested fork in its own section under a snoozed parent or a finished agent",
+      input: {
+        active: [
+          { id: "other" },
+          fork("a", "root", 5, { nested: true }),
+          { id: "b", root: "other", parent: "native", kind: "fork", at: 1, nested: true },
+        ],
+        snoozed: [root],
+        members: [{ id: "native", root: "other", parent: "other", kind: "subagent", native: true }],
+      },
+      active: ["p", "  (root)", "    a", "  other", "    (native)", "      b"],
+      settled: ["p", "  (other)", "    native"],
+    },
+    {
+      name: "shows a pinned parent as context over its nested forks, and a pinned nested fork on top",
+      input: {
+        active: [fork("a", "root", 5, { nested: true })],
+        pinned: [root, fork("top", "root", 4, { nested: true })],
+      },
+      active: ["p", "  (root)", "    a"],
+    },
+    {
+      name: "treats a nested fork without its parent as an ordinary fork",
+      input: { active: [root, fork("a", "gone", 5, { nested: true })] },
+      active: ["p", "  root", "    a"],
+    },
+    {
+      name: "shows every nested fork of a lineage cycle",
+      input: {
+        active: [root, fork("a", "b", 5, { nested: true }), fork("b", "a", 4, { nested: true })],
+      },
+      active: ["p", "  root", "    b", "      a"],
+    },
   ])("$name", ({ input, active = [], working = [], settled = [] }) => {
     const tree = build(input);
     expect({
@@ -536,6 +740,77 @@ describe("buildSidebarTree", () => {
       working: outline(tree.working),
       settled: outline(tree.settled),
     }).toEqual({ active, working, settled });
+  });
+});
+
+describe("resolveSidebarTreeActions", () => {
+  const root = { id: "root" };
+  const fork = (rest: Partial<Spec> = {}): Spec => ({
+    id: "fork",
+    root: "root",
+    parent: "root",
+    kind: "fork",
+    ...rest,
+  });
+  const archived = { overrides: { archivedAt: atHour(1) } };
+
+  it.each<{
+    readonly name: string;
+    readonly of: string;
+    readonly threads: readonly Spec[];
+    readonly expected: readonly string[];
+  }>([
+    { name: "a fork", of: "fork", threads: [root, fork()], expected: ["makeLead", "nest"] },
+    {
+      name: "a nested fork",
+      of: "fork",
+      threads: [root, fork({ nested: true })],
+      expected: ["makeLead", "unnest"],
+    },
+    { name: "a lead", of: "fork", threads: [root, fork({ lead: 1, nested: true })], expected: [] },
+    { name: "the default lead", of: "root", threads: [root, fork()], expected: [] },
+    {
+      name: "a former lead",
+      of: "root",
+      threads: [root, fork({ lead: 1 })],
+      expected: ["makeLead"],
+    },
+    {
+      name: "a root whose fork led before it was archived",
+      of: "root",
+      threads: [root, fork({ lead: 1, ...archived })],
+      expected: [],
+    },
+    { name: "a fork alone", of: "fork", threads: [fork()], expected: [] },
+    {
+      name: "a fork whose parent is gone",
+      of: "fork",
+      threads: [root, fork({ parent: "gone" })],
+      expected: ["makeLead"],
+    },
+    {
+      name: "a subagent",
+      of: "agent",
+      threads: [root, fork({ id: "agent", kind: "subagent" })],
+      expected: [],
+    },
+    {
+      name: "a side chat",
+      of: "chat",
+      threads: [root, fork({ id: "chat", kind: "side-chat" })],
+      expected: [],
+    },
+  ])("$name offers $expected", ({ of, threads: specs, expected }) => {
+    const threads = specs.map(thread);
+    const actions = resolveSidebarTreeActions({
+      thread: threads.find(({ id }) => id === of)!,
+      threads,
+      hasThread: ({ threadId }) => threads.some(({ id }) => id === threadId),
+      delegatedUnderParent: none,
+    });
+    expect(Object.entries(actions).flatMap(([action, on]) => (on ? [action] : []))).toEqual(
+      expected,
+    );
   });
 });
 

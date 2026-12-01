@@ -6,8 +6,8 @@
 |---|---|
 | 1. Display | Done (`97871cd88c`, look fixes to `25b8b30dcd`) |
 | 2. Agents and Settled | Done and reviewed (`8090edf722`, `6d31ec9504`, `217c55d541`) |
-| 3. Lead and nest | Next. Designed, waiting for the user's go |
-| 4. What agents read, polish | After 3 |
+| 3. Lead and nest | Done, not reviewed yet |
+| 4. What agents read, polish | Next |
 
 **Seen working on the real dev data:** the tree in light, Iris and dark; 63 finished delegates; Settled
 with context parents; "N more" loading.
@@ -53,7 +53,27 @@ Working, the right-click menu, multi-select, keyboard jumps, the desktop app.
     - A context parent in Settled brings its family in; the shelf's paging counts only settled threads.
     - "N more" stays open until Settled is collapsed.
 
+14. **Choices made while building step 3, not yet confirmed (2026-12-01):**
+    - The whole "Lead and nested" section of 01, above all: a failed or unread nested fork also leaves a
+      Working or settled parent's section, and an idle one follows its parent into Working.
+    - Make lead and Nest are rejected on archived threads, as Settle and Pin are, and allowed on settled,
+      snoozed and pinned ones.
+    - Nest under parent is also offered when the parent is the lead. The row stays in place; only its
+      section rule changes.
+    - A new fork starts without lead or nested.
+
 ## Facts found in the code
+
+- **Why `leadAt` on each thread,** and not a lead id on the root: one write on the chosen thread, no
+  root to be deleted, archived or not loaded, and the value arrives with the row that needs it. The
+  server stamps it, so devices with wrong clocks agree; the later of two concurrent choices wins. An
+  equal stamp falls back to the id.
+- **Lead and nest emit `thread.tree-updated`,** which keeps `updatedAt`. Older clients skip the event
+  in a thread's stream and ignore the shell fields; an older server skips it when it replays to
+  clients and drops the fields when it next writes the thread. Clients offer the actions only where the server advertises
+  `threadTreeIntent`.
+- **A task delegated to a linked environment** is a root in its own environment, so the server accepts
+  Make lead on it; clients that show it under its parent don't offer it.
 
 - **Settling doesn't cascade today.** Children settle by auto-settle; 7 delegates in the dev data are
   open under a settled parent.

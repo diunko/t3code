@@ -230,6 +230,7 @@ import {
   buildSidebarTree,
   canSettleSidebarTreeRow,
   followsSidebarTreeParent,
+  resolveSidebarTreeActions,
   resolveSidebarTreeRowKey,
   sidebarTreeContextId,
   sidebarTreeKind,
@@ -639,6 +640,7 @@ function useSidebarThreads(input: {
           workingShelfEnabled,
           settledAgentCounts: settledAgents.counts,
           settledAgentLimit: SETTLED_AGENTS_PER_PARENT,
+          openThreadKey: routeRowThreadKey,
           expandedParents: expandedAgentParents,
           localLastVisitedAtById: treeLocalVisits,
           now: partition.snoozeNow,
@@ -1135,6 +1137,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     unpinThread,
     confirmAndUnpinThread,
     setThreadAutoSettle,
+    makeThreadLead,
+    setThreadNested,
     turnThreadIntoProject,
     reorderPinnedThread,
     reorderActiveThread,
@@ -2903,6 +2907,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 canShareWithGuestAtom(threadRef.environmentId),
               ),
               canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+              treeActions:
+                threadsTreeEnabled &&
+                serverConfigs.get(thread.environmentId)?.environment.capabilities
+                  .threadTreeIntent === true
+                  ? resolveSidebarTreeActions({
+                      thread,
+                      threads,
+                      hasThread: (ref) => readThreadShell(ref)?.archivedAt === null,
+                      delegatedUnderParent,
+                    })
+                  : null,
               supports: {
                 settlement:
                   configLoaded && (isSettled || canSettleSidebarTreeRow(thread, memberKind)),
@@ -3016,6 +3031,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 stackedThreadToast({
                   type: "error",
                   title: "Failed to update auto-settle",
+                  description: error instanceof Error ? error.message : "An error occurred.",
+                }),
+              );
+            }
+            return;
+          }
+          case "make-lead":
+          case "nest":
+          case "unnest": {
+            const action = clicked.value;
+            const result =
+              action === "make-lead"
+                ? await makeThreadLead(threadRef)
+                : await setThreadNested(threadRef, action === "nest");
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title:
+                    action === "make-lead" ? "Failed to make lead" : `Failed to ${action} thread`,
                   description: error instanceof Error ? error.message : "An error occurred.",
                 }),
               );

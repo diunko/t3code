@@ -46,7 +46,9 @@ import {
   pinThread,
   reorderPinnedThread,
   reorderActiveThread,
+  makeThreadLead,
   setThreadAutoSettle,
+  setThreadNested,
   settleThread,
   snoozeThread,
   startThreadTurn,
@@ -202,6 +204,18 @@ export function createThreadEnvironmentAtoms<R, E>(
     setAutoSettle: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-auto-settle",
       execute: setThreadAutoSettle,
+      scheduler,
+      concurrency,
+    }),
+    makeLead: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:make-lead",
+      execute: makeThreadLead,
+      scheduler,
+      concurrency,
+    }),
+    setNested: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-nested",
+      execute: setThreadNested,
       scheduler,
       concurrency,
     }),
@@ -440,6 +454,14 @@ export function createThreadEnvironmentAtoms<R, E>(
     setAutoSettle: optimistic.wrap(commands.setAutoSettle, (thread, input, now) => ({
       ...thread,
       autoSettleDisabledAt: input.enabled ? null : (thread.autoSettleDisabledAt ?? now),
+    })),
+    makeLead: optimistic.wrap(commands.makeLead, (thread, _input, now) => ({
+      ...thread,
+      leadAt: now,
+    })),
+    setNested: optimistic.wrap(commands.setNested, (thread, input) => ({
+      ...thread,
+      nested: input.nested,
     })),
     pin: optimistic.wrap(commands.pin, (thread, input, now) => ({
       ...thread,

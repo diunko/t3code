@@ -39,6 +39,7 @@ import { readLocalApi } from "../localApi";
 import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
+  readEnvironmentSupportsThreadTreeIntent,
   readEnvironmentThreadRefs,
   readProject,
   readThreadShell,
@@ -128,6 +129,18 @@ export class ThreadAutoSettleOptOutUnsupportedError extends Schema.TaggedError<T
 ) {
   override get message(): string {
     return "This environment's server does not support turning auto-settle off per thread yet. Update the server to use it.";
+  }
+}
+
+export class ThreadTreeIntentUnsupportedError extends Schema.TaggedError<ThreadTreeIntentUnsupportedError>()(
+  "ThreadTreeIntentUnsupportedError",
+  {
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  },
+) {
+  override get message(): string {
+    return "This environment's server does not support arranging forks yet. Update the server to use it.";
   }
 }
 
@@ -300,6 +313,12 @@ export function useThreadActions() {
     reportFailure: false,
   });
   const setThreadAutoSettleMutation = useOrchestrationCommand(threadEnvironment.setAutoSettle, {
+    reportFailure: false,
+  });
+  const makeThreadLeadMutation = useOrchestrationCommand(threadEnvironment.makeLead, {
+    reportFailure: false,
+  });
+  const setThreadNestedMutation = useOrchestrationCommand(threadEnvironment.setNested, {
     reportFailure: false,
   });
   const reorderPinnedThreadMutation = useOrchestrationCommand(threadEnvironment.reorderPin, {
@@ -691,6 +710,32 @@ export function useThreadActions() {
     });
   };
 
+  const whenTreeIntentSupported = async <A>(target: ScopedThreadRef, run: () => Promise<A>) =>
+    readEnvironmentSupportsThreadTreeIntent(target.environmentId)
+      ? run()
+      : AsyncResult.failure(
+          Cause.fail(
+            new ThreadTreeIntentUnsupportedError({
+              environmentId: target.environmentId,
+              threadId: target.threadId,
+            }),
+          ),
+        );
+  const makeThreadLead = (target: ScopedThreadRef) =>
+    whenTreeIntentSupported(target, () =>
+      makeThreadLeadMutation({
+        environmentId: target.environmentId,
+        input: { threadId: target.threadId },
+      }),
+    );
+  const setThreadNested = (target: ScopedThreadRef, nested: boolean) =>
+    whenTreeIntentSupported(target, () =>
+      setThreadNestedMutation({
+        environmentId: target.environmentId,
+        input: { threadId: target.threadId, nested },
+      }),
+    );
+
   const pinThread = async (target: ScopedThreadRef, opts: { orderKey?: string } = {}) => {
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
       return AsyncResult.failure(
@@ -969,6 +1014,8 @@ export function useThreadActions() {
     reorderActiveThread,
     markThreadUnread,
     setThreadAutoSettle,
+    makeThreadLead,
+    setThreadNested,
     turnThreadIntoProject: (target: ScopedThreadRef) =>
       createProjectFromThread({
         environmentId: target.environmentId,

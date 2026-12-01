@@ -157,6 +157,18 @@ const ICON_PATHS: Record<string, ReadonlyArray<{ tag: string; attrs: Record<stri
     { tag: "circle", attrs: { cx: "17", cy: "15", r: "3" } },
     { tag: "path", attrs: { d: "m21 19-1.9-1.9" } },
   ],
+  "arrow-up-left": [
+    { tag: "path", attrs: { d: "M7 17V7h10" } },
+    { tag: "path", attrs: { d: "M17 17 7 7" } },
+  ],
+  "corner-down-right": [
+    { tag: "path", attrs: { d: "m15 10 5 5-5 5" } },
+    { tag: "path", attrs: { d: "M4 4v7a4 4 0 0 0 4 4h12" } },
+  ],
+  "corner-left-up": [
+    { tag: "path", attrs: { d: "M14 9 9 4 4 9" } },
+    { tag: "path", attrs: { d: "M20 20h-7a4 4 0 0 1-4-4V4" } },
+  ],
   trash: [
     { tag: "path", attrs: { d: "M3 6h18" } },
     { tag: "path", attrs: { d: "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" } },

@@ -167,8 +167,8 @@ family, and subagents and side chats under the thread that started them. Project
 need you come first. A mark before each title shows the thread's state: hover it to read which.
 
 The active list, Working, and Settled each show the same tree, so one family can be in several
-places. When a subagent or side chat is in another section than its parent, the parent's name shows
-above it as a dim line; select it to open the parent.
+places. When a subagent, side chat, or nested fork is in another section than its parent, the parent's
+name shows above it as a dim line; select it to open the parent.
 
 - A fork or subagent that starts working moves to Working and comes back when it is done.
 - A subagent that another thread delegated a task to stays in the active list until you settle it or
@@ -178,6 +178,16 @@ above it as a dim line; select it to open the parent.
   forks stay. A subagent that works or needs you still shows.
 - Un-settle a subagent to keep it in the active list, even while its parent is settled.
 - A pinned thread stays on top. Its subagents and side chats stay in the list below, under its name.
+
+To change how a family is arranged, use a thread's menu in the sidebar or its header:
+
+- **Make lead** puts a thread at the top of its family, and the previous lead one step under it. Choose
+  it on the original thread to put that back. While the lead is settled, another thread stands in.
+- **Nest under parent** moves a fork under the thread it was forked from, and **Unnest** moves it back
+  under the lead. A nested fork stays in the same section as its parent, so it goes to Settled with it.
+  It shows in the active list when it needs you, failed, or has a result you have not read.
+
+Every device connected to the same server sees these choices. They need a server that supports them.
 
 Settled shows the newest few subagents of each thread. Select **more** to load the rest. Finished
 subagents need a server that supports this; with an older one, only running ones show.

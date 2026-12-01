@@ -374,6 +374,105 @@ it.effect("mark unread leaves a future snooze untouched", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("makes a lead and nests a fork without touching anything else on the thread", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const { threadId: rootId } = yield* completeAndSnoozeThread("tree-root", 60);
+    const root = yield* projections.getThread(rootId);
+    const member = (name: string, lineage: Partial<typeof root.lineage>) => {
+      const id = ThreadId.make(`thread:tree-${name}`);
+      return projections
+        .apply({
+          id: EventId.make(`created:${name}`),
+          type: "thread.created",
+          threadId: id,
+          occurredAt: root.createdAt,
+          payload: {
+            ...root,
+            id,
+            lineage: { ...root.lineage, parentThreadId: rootId, ...lineage },
+          },
+        })
+        .pipe(Effect.as(id));
+    };
+    const fork = yield* member("fork", { relationshipToParent: "fork" });
+    const agent = yield* member("agent", { relationshipToParent: "subagent" });
+    const sideChat = yield* member("side-chat", { relationshipToParent: "fork", sideChat: true });
+
+    yield* TestClock.adjust("1 minute");
+    const setAt = yield* DateTime.now;
+    let step = 0;
+    const commandId = () => CommandId.make(`tree-${step++}`);
+    const lead = (threadId: ThreadId) =>
+      orchestrator.dispatch({ type: "thread.lead.set", commandId: commandId(), threadId });
+    const nest = (threadId: ThreadId, nested: boolean) =>
+      orchestrator.dispatch({
+        type: "thread.nested.set",
+        commandId: commandId(),
+        threadId,
+        nested,
+      });
+
+    for (const [run, threadId, leadAt, nested] of [
+      [lead(fork), fork, setAt, undefined],
+      [lead(fork), fork, setAt, undefined],
+      [nest(fork, true), fork, setAt, true],
+      [nest(fork, true), fork, setAt, true],
+      [nest(fork, false), fork, setAt, undefined],
+      [lead(rootId), rootId, setAt, undefined],
+    ] as const) {
+      const { thread: before } = yield* projections.getThreadProjection(threadId);
+      const beforeShell = yield* projections.getThreadShell(threadId);
+      const { storedEvents } = yield* run;
+      assert.deepEqual(
+        storedEvents.map((stored) => stored.event.type),
+        ["thread.tree-updated"],
+      );
+      assert.deepEqual(yield* outbox.listByCommandId(storedEvents[0]!.commandId!), []);
+      const { thread: after } = yield* projections.getThreadProjection(threadId);
+      assert.deepEqual(
+        { ...after, leadAt: null, nested: false },
+        {
+          ...before,
+          leadAt: null,
+          nested: false,
+        },
+      );
+      const { nested: _nested, ...restOfShell } = beforeShell!;
+      assert.deepEqual((yield* projections.getThreadShell(threadId))!, {
+        ...restOfShell,
+        leadAt,
+        ...(nested ? { nested } : {}),
+      });
+    }
+
+    yield* TestClock.adjust("1 minute");
+    yield* lead(fork);
+    const moved = yield* projections.getThreadShell(fork);
+    assert.isTrue(DateTime.isGreaterThan(moved!.leadAt!, setAt));
+
+    for (const rejected of [
+      lead(agent),
+      lead(sideChat),
+      nest(rootId, true),
+      nest(agent, true),
+      nest(sideChat, true),
+    ]) {
+      assert.instanceOf(yield* Effect.flip(rejected), Orchestrator.OrchestratorDispatchError);
+    }
+    yield* orchestrator.dispatch({
+      type: "thread.archive",
+      commandId: commandId(),
+      threadId: fork,
+    });
+    for (const rejected of [lead(fork), nest(fork, true)]) {
+      assert.instanceOf(yield* Effect.flip(rejected), Orchestrator.OrchestratorDispatchError);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect(
   "dispatches metadata, queue resume and request controls without hydrating unrelated history",
   () =>

@@ -19,6 +19,8 @@ function deferred<T>() {
 
 const state = vi.hoisted(() => ({
   granted: new Set<string>(),
+  threadsTree: false,
+  supportsTreeIntent: true,
   effects: [] as string[],
   completed: deferred<void>(),
   show: vi.fn<
@@ -34,6 +36,9 @@ function recordEffect(action: string) {
   state.completed.resolve();
 }
 
+vi.mock("../components/Sidebar.tree", () => ({
+  resolveSidebarTreeActions: () => ({ makeLead: true, nest: true, unnest: false }),
+}));
 vi.mock("../components/CustomSnoozeDialog", () => ({ requestCustomSnooze: vi.fn() }));
 vi.mock("react", () => ({
   useCallback: (callback: unknown) => callback,
@@ -48,7 +53,10 @@ vi.mock("../state/session", () => ({
 }));
 vi.mock("../state/entities", () => ({
   readEnvironmentServerConfigLoaded: () => true,
+  readDelegatedUnderParent: () => new Set(),
   readEnvironmentSupportsAutoSettleOptOut: () => true,
+  readEnvironmentSupportsThreadTreeIntent: () => state.supportsTreeIntent,
+  readThreadShells: () => [],
   readThreadShell: () => ({
     id: "thread",
     environmentId: "secondary",
@@ -111,6 +119,7 @@ vi.mock("./useHandleNewThread", () => ({
   useNewThreadHandler: () => async () => recordEffect("draft"),
 }));
 vi.mock("./useSettings", () => ({
+  useThreadsTreeSidebarEnabled: () => state.threadsTree,
   useClientSettings: (select: (settings: unknown) => unknown) =>
     select({
       confirmThreadDelete: true,
@@ -132,6 +141,8 @@ vi.mock("./useThreadActions", () => ({
         "confirmAndUnpinThread",
         "archiveThread",
         "deleteThread",
+        "makeThreadLead",
+        "setThreadNested",
       ].map((action) => [
         action,
         async () => {
@@ -160,6 +171,8 @@ const createMenu = (options: { readonly onFind?: (threadRef: typeof target) => v
 
 beforeEach(() => {
   state.granted = new Set(["primary"]);
+  state.threadsTree = false;
+  state.supportsTreeIntent = true;
   state.effects = [];
   state.completed = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);
@@ -177,6 +190,24 @@ describe("thread menu permissions", () => {
       choice.resolve(action);
       await state.completed.promise;
       expect(state.effects).toEqual([]);
+    },
+  );
+
+  it.each([
+    { threadsTree: true, supportsTreeIntent: true, offered: ["make-lead", "nest"] },
+    { threadsTree: false, supportsTreeIntent: true, offered: [] },
+    { threadsTree: true, supportsTreeIntent: false, offered: [] },
+  ])(
+    "tree $threadsTree on a server with support $supportsTreeIntent offers $offered",
+    async ({ offered, ...setup }) => {
+      Object.assign(state, setup);
+      state.granted.add("secondary");
+      state.show.mockResolvedValue("make-lead");
+      createMenu().openMenu(position);
+      await state.completed.promise;
+      const ids = state.show.mock.calls[0]![0].map((item) => item.id);
+      expect(ids.filter((id) => ["make-lead", "nest", "unnest"].includes(id))).toEqual(offered);
+      expect(state.effects).toEqual(["makeThreadLead"]);
     },
   );
 

@@ -1483,6 +1483,14 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
             },
           },
           {
+            id: EventId.make("event:foundation-cross-thread:tree"),
+            type: "thread.tree-updated",
+            threadId: parentThreadId,
+            providerInstanceId,
+            occurredAt: now,
+            payload: { ...parentThread, leadAt: now, nested: true },
+          },
+          {
             id: EventId.make("event:foundation-cross-thread:result-transfer"),
             type: "context-transfer.created",
             threadId: parentThreadId,
@@ -1527,6 +1535,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
           [childProviderThreadId],
         );
         assert.equal(child.thread.activeProviderThreadId, childProviderThreadId);
+        assert.deepEqual(parent.thread.leadAt, now);
+        assert.isTrue(parent.thread.nested);
       });
 
       yield* assertCrossThreadProjection;

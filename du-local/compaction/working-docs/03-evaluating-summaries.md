@@ -98,6 +98,17 @@ summary call, and whether it hit the cache.
   the report. They hold whole conversations, the account's email and Claude Code's system prompt, so they
   must not be committed here.
 
+**The same prompt, run twice** (Opus 5.5, 13 questions):
+
+| Run | After | None | Kept only | Summary + kept | Original | Gap recovered | Cost |
+|---|---|---|---|---|---|---|---|
+| 2026-11-29, spike | 101k | 0 | 8.5 | 11.5 | 12.5 | 75% | $5.65 |
+| 2026-12-01, bench | 106k | 0 | 10 | 12.5 | 13 | 83% | $5.78 |
+
+**The noise is about a point or more.** "Kept only" doesn't depend on the prompt, yet moved by 1.5. The summary
+itself varies too: user sentences went from 14 kept, 9 partial, 3 lost to 26 kept, and before-cut details from
+8 to 16 of 98. Don't judge a prompt by one run: repeat it, and compare against a fixed set of control answers.
+
 The baseline above predates the bench: its replies record no versions or hashes, and its sessions came from
 the first scripts' builder. Production's builder, given the same summary, makes the same entries apart from
 the new IDs and the transcript path. Its measured sizes (322k and 101k) weren't saved, so `compare` shows what the

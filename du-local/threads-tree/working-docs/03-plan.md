@@ -8,7 +8,7 @@
 | Agents, Settled as a mirror, ghosts for agents | `8090edf722`, `6d31ec9504`, `217c55d541` | Keep, simplify the rules |
 | Lead and nest | `1f75e48255`, `53fa751bd1` (not pushed) | Replaced by the outline |
 | The outline (A) | `e1ce4d35ff`, `411c703c63`, `5ddd0e4c06` (not pushed) | Built, reviewed |
-| Promote (A2) | `feat: promote a thread over its parent in the threads tree` (not pushed) | Built, reviewed |
+| Promote (A2) | `0bd7fbbc65`, `1c11fb11b2` (not pushed) | Built, reviewed |
 
 **Seen working:** a render of the sidebar with made-up threads, dark and light, moved and settled through
 its right-click menu. The dev data, read from a copy: the old lead and nest rows and events load, and
@@ -18,7 +18,7 @@ all active forks with settled ancestors show under them.
 root and back, dark and light, through the right-click menu.
 
 **Seen on the real dev server:** the outline with ghosts over old settled parents; Outdent, Indent, and
-settling and un-settling a whole branch, on the Harbor Lights test threads.
+settling and un-settling a whole branch, and Promote and its undo, on the Harbor Lights test threads.
 
 **Left from lead and nest:** nothing but the `thread.tree-updated` event, which moves now use. Stored
 `leadAt` and `nested` are unknown fields and dropped when read.

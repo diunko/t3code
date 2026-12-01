@@ -90,6 +90,17 @@ import {
   useSidebarRowSubscriptionLease,
   setFileDragActive,
 } from "../Sidebar.logic";
+import {
+  followsSidebarTreeParent,
+  isSidebarTreeMarkProminent,
+  resolveSidebarTreeMark,
+  type SidebarTreeKind,
+} from "../Sidebar.tree";
+import {
+  SIDEBAR_TREE_KIND_LABEL,
+  SidebarTreeKindGlyph,
+  SidebarTreeMarkGlyph,
+} from "./SidebarTreeGlyphs";
 import { resolveLocalCheckoutBranchMismatch } from "../BranchToolbar.logic";
 import {
   ThreadPullRequestBadgeControl,
@@ -534,8 +545,11 @@ function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: 
 type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
-  // "folder-multiline" adds the card's branch and PR line under it.
-  variant: "card" | "slim" | "folder" | "folder-multiline";
+  // "folder-multiline" adds the card's branch and PR line under it; "tree" is a
+  // threads tree row, placed by treeKind and treeDepth.
+  variant: "card" | "slim" | "folder" | "folder-multiline" | "tree";
+  treeKind?: SidebarTreeKind | null;
+  treeDepth?: number;
   navigationParent?: string | undefined;
   variantAction: SidebarSweepAction;
   settlementSupported: boolean;
@@ -551,6 +565,8 @@ type SidebarThreadRowProps = {
   isActive: boolean;
   // Set on the active row only; scrolls it into view when a reveal is owed.
   revealRef?: ((row: HTMLElement, threadKey: string) => void) | undefined;
+  // The listed thread the reveal is owed to, which a threads tree subagent row stands for.
+  revealKey: string | null;
   // Unlike isActive, never true for the ancestor standing in for an open
   // subagent: drafts and PR clicks care about which composer is on screen.
   isRouteThread: boolean;
@@ -590,6 +606,7 @@ type SidebarThreadRowProps = {
 // Mounted only while renaming, so each rename starts uncommitted.
 function ThreadRenameInput(props: {
   title: string;
+  inTree: boolean;
   onTitleChange: (title: string) => void;
   onCommit: () => void;
   onCancel: () => void;
@@ -623,7 +640,10 @@ function ThreadRenameInput(props: {
       }}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
-      className="min-w-0 flex-1 rounded-sm border border-input bg-card px-1 text-sm font-medium text-card-foreground outline-none focus:border-foreground"
+      className={cn(
+        "min-w-0 flex-1 rounded-sm border border-input bg-card text-card-foreground outline-none focus:border-foreground",
+        props.inTree ? "h-full" : "px-1 text-sm font-medium",
+      )}
     />
   );
 }
@@ -656,9 +676,9 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
   const threadKey = scopedThreadKey(threadRef);
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const { leaseLiveStatus, rowRef: leaseRowRef } = useSidebarRowSubscriptionLease(props.isActive);
-  const { revealRef } = props;
+  const { revealRef, revealKey } = props;
   const rowRef = (row: HTMLElement | null) => {
-    if (row !== null) revealRef?.(row, threadKey);
+    if (row !== null) revealRef?.(row, revealKey ?? threadKey);
     return leaseRowRef(row);
   };
   const isRegeneratingTitle = thread.titleRegeneration != null;
@@ -683,7 +703,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
   const linkedPullRequestStatus = useLinkedThreadPullRequest(
     thread.environmentId,
     thread.linkedPullRequest,
-    leaseLiveStatus,
+    // Tree rows show no pull request.
+    leaseLiveStatus && variant !== "tree",
     thread.pullRequests,
     thread.branchPullRequest,
   );
@@ -784,6 +805,9 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                         }
                       : null;
   const isWokeStatus = topStatus?.icon === "woke";
+  const treeKind = props.treeKind ?? null;
+  const treeMark = resolveSidebarTreeMark({ status, isWoke, isUnread });
+  const treeStatusLabel = topStatus?.label ?? "Idle";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
@@ -1005,7 +1029,12 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
 
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
-    statusLabel: topStatus?.label ?? null,
+    statusLabel:
+      variant !== "tree"
+        ? (topStatus?.label ?? null)
+        : treeKind === null
+          ? treeStatusLabel
+          : `${treeStatusLabel}, ${SIDEBAR_TREE_KIND_LABEL[treeKind]}`,
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
@@ -1013,6 +1042,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
   const title = isRenaming ? (
     <ThreadRenameInput
       title={renamingTitle}
+      inTree={variant === "tree"}
       onTitleChange={onRenameTitleChange}
       onCommit={() => onCommitRename(threadRef, renamingTitle, thread.title)}
       onCancel={onCancelRename}
@@ -1194,6 +1224,204 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       />
     </span>
   ) : null;
+
+  if (variant === "tree") {
+    const canSettle = props.settlementSupported && treeKind !== "subagent";
+    const canSnoozeRow = showSnoozeButton && !followsSidebarTreeParent(treeKind);
+    const hasActions = canSettle || canSnoozeRow || hasUnsentDraft;
+    const rowIndicators =
+      draftIndicator !== null || pinIndicator !== null || runningTerminalIds.length > 0 ? (
+        <span className="inline-flex shrink-0 items-center gap-1 ps-1 [&_svg]:animate-none">
+          {draftIndicator}
+          {pinIndicator}
+          {terminalStatusIcon}
+        </span>
+      ) : null;
+    return (
+      <li
+        data-thread-item={threadKey}
+        {...sortableRootProps}
+        {...(fileDropHandlers ?? {})}
+        className={cn(
+          // Rows reach the sidebar's edges, through the list's inset.
+          "-mx-(--sidebar-content-inset) list-none [content-visibility:auto] [contain-intrinsic-size:auto_var(--threads-tree-line-height)]",
+          sortable?.isDragging && "relative z-20",
+        )}
+      >
+        <Tooltip disabled={snoozeMenuOpen || sortable?.isDragging}>
+          <TooltipTrigger
+            render={
+              <div
+                ref={rowRef}
+                role="button"
+                tabIndex={0}
+                data-sidebar-row={threadKey}
+                data-sidebar-parent={props.navigationParent}
+                aria-label={accessibility.label}
+                aria-current={accessibility.current}
+                data-testid="sidebar-row-tree"
+                aria-busy={isRegeneratingTitle || undefined}
+                className={cn(
+                  "group/sidebar-row relative flex h-(--threads-tree-line-height) w-full cursor-pointer items-center overflow-hidden pe-2 text-start font-mono text-(length:--threads-tree-font-size) leading-(--threads-tree-line-height) outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  props.isActive
+                    ? "bg-sidebar-row-active before:absolute before:inset-y-0 before:start-0 before:w-0.5 before:bg-primary"
+                    : isSelected || props.sweepAction !== null || isFileDragOver
+                      ? "bg-sidebar-row-selected"
+                      : hasUnsentDraft
+                        ? draftSurfaceClassName
+                        : "hover:bg-sidebar-row-hover",
+                  isFileDragOver && "ring-1 ring-inset ring-primary/70",
+                  sortable?.isDragging &&
+                    "bg-sidebar bg-linear-to-b from-sidebar-row-active to-sidebar-row-active shadow-lg",
+                )}
+                style={{
+                  paddingInlineStart: `calc(8px + ${props.treeDepth ?? 0} * var(--threads-tree-indent))`,
+                }}
+                onClick={handleClick}
+                onDoubleClick={handleDoubleClick}
+                onKeyDown={handleKeyDown}
+                onContextMenu={handleContextMenu}
+              />
+            }
+          >
+            {accessibleTitle}
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  isWokeStatus ? (
+                    <button
+                      type="button"
+                      aria-label="Dismiss Woke notification"
+                      onClick={handleAcknowledgeWokeClick}
+                      className="inline-flex shrink-0 cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    />
+                  ) : (
+                    <span
+                      role="img"
+                      aria-label={treeStatusLabel}
+                      className="inline-flex shrink-0"
+                    />
+                  )
+                }
+              >
+                <SidebarTreeMarkGlyph mark={treeMark} />
+              </TooltipTrigger>
+              <TooltipPopup side="top">
+                {isWokeStatus ? "Woke. Click to dismiss" : treeStatusLabel}
+              </TooltipPopup>
+            </Tooltip>
+            {isRenaming ? (
+              title
+            ) : (
+              <span
+                aria-hidden
+                dir={textDirection(thread.title)}
+                className={cn(
+                  "min-w-0 flex-1 truncate text-start",
+                  props.isActive
+                    ? "font-semibold text-sidebar-foreground"
+                    : isSidebarTreeMarkProminent(treeMark)
+                      ? "text-(--threads-tree-title)"
+                      : "text-(--threads-tree-title-dim)",
+                  isRegeneratingTitle && "opacity-55",
+                )}
+              >
+                {thread.title}
+              </span>
+            )}
+            {isRegeneratingTitle ? (
+              <span role="status" className="sr-only">
+                Regenerating title
+              </span>
+            ) : null}
+            {rowIndicators}
+            {sortable?.isDragging ? (
+              dragDestination
+            ) : (
+              <span
+                className={cn(
+                  // The actions share the cell of the kind and age they replace, so titles hold still.
+                  "group/sidebar-status-slot relative grid h-full shrink-0 items-center justify-items-end *:col-start-1 *:row-start-1",
+                  props.sweepAction !== null && "hidden",
+                  jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
+                )}
+              >
+                <span
+                  className={cn(
+                    "flex items-center",
+                    hasActions &&
+                      "group-has-[:focus-visible]/sidebar-status-slot:invisible group-any-hover/sidebar-row:invisible",
+                    snoozeMenuOpen && "invisible",
+                  )}
+                >
+                  <SidebarTreeKindGlyph kind={treeKind} />
+                  <span className="w-7 text-end text-(length:--threads-tree-age-size) tabular-nums text-(--threads-tree-quiet)">
+                    <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
+                  </span>
+                </span>
+                {hasActions ? (
+                  <span
+                    className={cn(
+                      "pointer-events-none flex h-full items-stretch opacity-0 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 group-any-hover/sidebar-row:pointer-events-auto group-any-hover/sidebar-row:opacity-100",
+                      snoozeMenuOpen && "pointer-events-auto opacity-100",
+                    )}
+                  >
+                    {hasUnsentDraft ? (
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              aria-label="Discard draft"
+                              onClick={handleDiscardDraftClick}
+                              className="inline-flex cursor-pointer items-center px-1 text-muted-foreground hover:text-foreground"
+                            />
+                          }
+                        >
+                          <XIcon className="size-3" />
+                        </TooltipTrigger>
+                        <TooltipPopup side="top">Discard draft</TooltipPopup>
+                      </Tooltip>
+                    ) : null}
+                    {canSnoozeRow ? (
+                      <SnoozeMenuButton
+                        open={snoozeMenuOpen}
+                        onOpenChange={setSnoozeMenuOpen}
+                        onSnooze={handleSnoozePreset}
+                        timestampFormat={props.timestampFormat}
+                        environmentId={thread.environmentId}
+                      />
+                    ) : null}
+                    {canSettle ? (
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              aria-label="Settle thread"
+                              onClick={handleSettleClick}
+                              onPointerDown={handleActionPointerDown}
+                              className="inline-flex cursor-pointer items-center px-1 text-muted-foreground hover:text-foreground"
+                            />
+                          }
+                        >
+                          <CheckIcon className="size-3" />
+                        </TooltipTrigger>
+                        <TooltipPopup side="top">Settle thread</TooltipPopup>
+                      </Tooltip>
+                    ) : null}
+                  </span>
+                ) : null}
+                {jumpHintLabel ? <JumpHintBadge label={jumpHintLabel} /> : null}
+              </span>
+            )}
+            {props.sweepAction !== null ? dragDestination : null}
+          </TooltipTrigger>
+          {detailsTooltip}
+        </Tooltip>
+      </li>
+    );
+  }
 
   if (variant !== "card") {
     const multiline = variant === "folder-multiline";

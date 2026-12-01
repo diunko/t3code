@@ -1277,6 +1277,50 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 }
 
+/* Threads tree sidebar. Text size and line height are set here only. The mark colors are the same in
+   every theme, which has no roles for these states; the rest derive from the theme. */
+[data-threads-tree] {
+  --threads-tree-font-size: 12px;
+  --threads-tree-line-height: 20px;
+  --threads-tree-indent: 15px;
+  --threads-tree-mark-size: 13px;
+  --threads-tree-age-size: calc(var(--threads-tree-font-size) * 0.875);
+  --threads-tree-title: color-mix(in oklab, var(--contrast-sidebar-foreground) 86%, var(--sidebar));
+  --threads-tree-title-dim: var(--contrast-sidebar-muted-foreground);
+  --threads-tree-project: color-mix(
+    in oklab,
+    var(--contrast-sidebar-muted-foreground) 85%,
+    var(--sidebar)
+  );
+  --threads-tree-quiet: var(--threads-tree-project);
+  --threads-tree-question: #9333ea;
+  --threads-tree-approval: #d97706;
+  --threads-tree-fresh: #16a34a;
+  --threads-tree-working: #2563eb;
+  --threads-tree-failed: #dc2626;
+  --threads-tree-woke: #0891b2;
+
+  @variant dark {
+    --threads-tree-title-dim: color-mix(
+      in oklab,
+      var(--contrast-sidebar-muted-foreground) 90%,
+      var(--sidebar)
+    );
+    --threads-tree-project: var(--contrast-sidebar-muted-foreground);
+    --threads-tree-quiet: color-mix(
+      in oklab,
+      var(--contrast-sidebar-muted-foreground) 75%,
+      var(--sidebar)
+    );
+    --threads-tree-question: #c792ff;
+    --threads-tree-approval: #ffb347;
+    --threads-tree-fresh: #4ade80;
+    --threads-tree-working: #5aa9ff;
+    --threads-tree-failed: #ff6b6b;
+    --threads-tree-woke: #2dd4cf;
+  }
+}
+
 /* Modified files get a muted blue so added and deleted files lead. Built from the info token,
    which themes do not override, so it stays blue in every theme. */
 :root {

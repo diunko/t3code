@@ -33,15 +33,19 @@ Sections are decided per thread (pinned, active, working, snoozed, settled), as 
 - **Split:** a working fork moves to Working and returns to its family when done. So part of a family
   can be in each section.
 - **Subagents, side chats and nested forks stay with their parent**, in its section, even while working.
-- **Pinned:** only that thread, at the top, outside its family.
+- **Pinned:** only that thread, at the top, outside its family. Its subagents and side chats aren't
+  shown while it's pinned.
 - **Working** stays at the bottom, with the same project and family grouping.
-- **Settle and snooze** are per thread. Side chats can be settled too.
+- **Settle and snooze** are per thread. Side chats can be settled too; a settled one is listed in the
+  Settled shelf, so it can be brought back. Subagents can't be settled.
 - **A missing parent** (settled, snoozed, in another section): members attach to the nearest ancestor
   shown in the same section. If there's none, the most recently active member is shown as lead. The
   stored `lead` isn't changed.
 
 ## Ordering
 
+- **Urgency:** needs the user (question, approval, guest request), failed, fresh result, woke, working,
+  then waiting and idle.
 - **Projects** by their most urgent thread, then recency. "No project" comes last.
 - **Families** within a project by their most urgent member, then recency.
 - **Within a family:** lead first, then tree order, siblings by most recent activity.

@@ -422,6 +422,16 @@ export function useBoringSidebarEnabled(): boolean {
   );
 }
 
+/** The Labs toggles clear each other; settings saved with both on keep the boring sidebar. */
+export function useThreadsTreeSidebarEnabled(): boolean {
+  return useClientSettings(
+    (settings) =>
+      settings.threadsTreeSidebarEnabled &&
+      !settings.boringSidebarEnabled &&
+      !settings.legacySidebarEnabled,
+  );
+}
+
 export async function prepareModelPreferencesPatch(
   settings: ServerSettings,
   patch: ServerSettingsPatch,

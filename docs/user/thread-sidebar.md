@@ -159,6 +159,22 @@ needs you. Use the pen button on a folder, or right-click it, to start a thread 
 Pinned threads stay above the folders, and Snoozed and Settled stay below them. In this mode you
 cannot drag threads, and the Working section is off. Each device keeps its own choice.
 
+### See threads as a tree (beta)
+
+Turn on **Settings → Labs → Threads tree** on web and desktop to list each thread with its forks, its
+running subagents, and its side chats, grouped by project. Forks sit one step under the first thread
+of their family, and subagents and side chats under the thread that started them. Projects and
+families that need you come first. A mark before each title shows the thread's state: hover it to
+read which.
+
+A fork that starts working moves to the Working section and comes back when it is done, so one
+family can be in both places. Subagents and side chats stay with their parent. Pinned threads stay on
+top, without their family.
+
+Select a side chat to open it beside its parent. Settle a side chat to hide it: it moves to the
+Settled section, where you can bring it back. In this mode you cannot reorder threads by dragging.
+Turning it on turns off the boring sidebar. Each device keeps its own choice.
+
 ## Settle finished work
 
 Choose **Settle thread** from its menu to move finished work out of the active list

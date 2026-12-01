@@ -24,6 +24,7 @@ export function LabsSettingsPanel() {
       <SettingsSection id="beta" title="Beta">
         <BoringSidebarRow />
         <BoringSidebarMultilineRow />
+        <ThreadsTreeSidebarRow />
         <ToolCallVisibilityRow />
         {/* Clerk is only mounted when this build has T3 Connect. */}
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
@@ -47,7 +48,11 @@ function BoringSidebarRow() {
           checked={settings.boringSidebarEnabled || settings.legacySidebarEnabled}
           // Turning it off also clears the opt-in of the removed legacy sidebar.
           onCheckedChange={(checked) =>
-            updateSettings({ boringSidebarEnabled: Boolean(checked), legacySidebarEnabled: false })
+            updateSettings({
+              boringSidebarEnabled: Boolean(checked),
+              legacySidebarEnabled: false,
+              ...(checked ? { threadsTreeSidebarEnabled: false } : {}),
+            })
           }
           aria-label="Boring sidebar (group by project)"
         />
@@ -70,6 +75,38 @@ function BoringSidebarMultilineRow() {
             updateSettings({ boringSidebarMultilineRows: Boolean(checked) })
           }
           aria-label="Two-line folder rows"
+        />
+      }
+    />
+  );
+}
+
+function ThreadsTreeSidebarRow() {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...searchableSetting("threads-tree")}
+      description="Show each thread with its forks, subagents, and side chats, grouped by project. Turns off the boring sidebar."
+      control={
+        <Switch
+          checked={
+            settings.threadsTreeSidebarEnabled &&
+            !settings.boringSidebarEnabled &&
+            !settings.legacySidebarEnabled
+          }
+          onCheckedChange={(checked) =>
+            updateSettings(
+              checked
+                ? {
+                    threadsTreeSidebarEnabled: true,
+                    boringSidebarEnabled: false,
+                    legacySidebarEnabled: false,
+                  }
+                : { threadsTreeSidebarEnabled: false },
+            )
+          }
+          aria-label="Threads tree"
         />
       }
     />

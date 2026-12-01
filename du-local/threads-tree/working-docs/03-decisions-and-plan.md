@@ -24,6 +24,11 @@
   and `resolveSidebarRowThreadId` maps an open one to its listed ancestor. The tree needs its own rule.
 - **Agents' thread list** returns parent and relationship, not root or fork point, and drops side chats.
 
+- **Delegated tasks** (run by a linked environment) are hidden like subagents, under the thread they
+  came from; the tree shows them there while they run, across environments.
+- **A shelf or row callback that changes identity re-renders every row.** `onSnooze` did, in every
+  mode; it's a stable callback now.
+
 ## Where it lives
 
 - **Status:** `resolveSidebarThreadStatus` in `apps/web/src/components/Sidebar.logic.ts`.

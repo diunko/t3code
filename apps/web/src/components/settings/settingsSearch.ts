@@ -467,6 +467,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["beta boring sidebar folder rows multiline branch pull request details"],
   },
   {
+    id: "threads-tree",
+    title: "Threads tree",
+    to: "/settings/labs",
+    searchTerms: ["beta sidebar family forks subagents side chats group by project"],
+  },
+  {
     id: "tool-call-visibility",
     title: "Tool calls in chat",
     to: "/settings/labs",

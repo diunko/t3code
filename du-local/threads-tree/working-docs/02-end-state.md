@@ -1,0 +1,100 @@
+# 02 · Threads tree: the end state
+
+What the feature is when done. A Labs toggle (**Settings → Labs → Threads tree**), web and desktop, per
+device, off by default, exclusive with the Boring sidebar. With it off, nothing changes.
+
+## Layout
+
+Top to bottom: pinned rows, the active tree, Working, Snoozed, Settled. Active, Working and Settled show
+**project → outline**.
+
+- **Projects** are ordered by their most urgent thread, then recency. "No project" comes last.
+- **Siblings** are ordered by their branch's most urgent thread, then recency. An outdented bullet
+  comes right after the bullet it was outdented from; several keep sibling order among themselves.
+- **No collapsing,** except the Working, Snoozed and Settled shelves and "N more" in Settled.
+
+## Position
+
+- **Tree parent:** the thread's lineage parent, unless the user moved it. A moved thread stores one of
+  its lineage ancestors, or "top level". So positions can't form a cycle.
+- **Outdent** sets it to the current tree parent's own tree parent, or top level. **Indent** moves it one
+  level back along the lineage, at most to its real parent.
+- **The branch moves along,** since children hang off the bullet.
+- **If the tree parent is deleted, archived or not known,** the nearest existing lineage ancestor of it is
+  used, otherwise top level. The stored choice isn't changed.
+- **Offered on forks.** Not on roots, subagents, delegates or side chats.
+
+## Sections
+
+| Thread | Section |
+|---|---|
+| Root or fork | As today: pinned, active, Working, Snoozed or Settled |
+| Delegate, finished | Active, until settled by the user or auto-settle |
+| Native subagent, finished | Settled |
+| Any agent, working | Working (active when the Working section is off) |
+| Any agent that asks or failed | Active |
+| Side chat | Active, or Working while it works |
+| Anything in a settled branch | Settled |
+| Anything in a snoozed branch | Hidden until the branch wakes, then back |
+| Anything the user un-settled ("Keep open") | Active, even in a settled branch |
+| Archived | Hidden |
+
+**Rule 6 wins over the branch:** a thread that is working, asks, failed, woke, or has a result newer than
+the branch's settle or snooze keeps its own section.
+
+## Ghosts
+
+- A ghost is a dim line without a mark, icon, age or actions. Clicking it opens the thread. It isn't
+  counted and isn't a jump target.
+- Every shown thread's tree ancestors are shown: as rows where they belong to the section, otherwise as
+  ghosts, up to the top level.
+- **Pinned** threads show at the top, and as ghosts in the tree when something hangs under them.
+- **The same thread can be a row in one section and a ghost in another.**
+
+## Settle and snooze
+
+- **In the tree, Settle and Snooze on a thread with children store that they took the branch.** One
+  yes/no field each. Nothing is written to the children.
+- **Un-settle and un-snooze clear it.** Threads settled on their own stay settled.
+- **Auto-settle, earlier settles, and settles from elsewhere** (default sidebar, mobile, agents) don't set
+  it, so children stay under the ghost.
+- **Agents follow the same rule as forks:** only a branch settle takes them along.
+- A branch settle leaves running members running; the existing guard still refuses to settle a thread
+  that is itself running.
+- **The count on Settled** stays as today: threads and side chats settled themselves.
+
+## Rows and marks
+
+As built and approved; the mocks are in [`../mocks/`](../mocks/).
+
+- **Row:** status mark, title, kind icon, age. Monospace 12px on 20px lines, about 15px per level, all
+  four in one place in `index.css`. Bold only on the open thread, with a tint and an accent edge.
+- **Titles:** strong when a thread needs the user or has news, softer otherwise. Project names dim.
+- **Hover:** snooze and settle over the age. **Right-click and header menu:** `← Outdent`, `→ Indent`,
+  each with its arrow as the icon, where they apply.
+
+| Mark | State | Dark | Light |
+|---|---|---|---|
+| `?` | Question, guest request | `#c792ff` | `#9333ea` |
+| `?` | Approval | `#ffb347` | `#d97706` |
+| `∗` | Unread result | `#4ade80` | `#16a34a` |
+| `∗` | Idle and read: the calm default | muted | muted |
+| `●` | Working, preparing, summarizing, goal | `#5aa9ff` | `#2563eb` |
+| `○` | Waiting | muted | muted |
+| `!` | Failed, summary failed, usage limit | `#ff6b6b` | `#dc2626` |
+| `↺` | Woke | `#2dd4cf` | `#0891b2` |
+
+- **An agent's finished result is never "unread":** it goes to its parent.
+- **Mark colours are one light and one dark set,** the same in every theme. Every mark has a tooltip and
+  an accessible label.
+
+## Data
+
+- **Agents** come from `orchestration.getAgentThreads`, only while the tree is on; settled ones only while
+  Settled is open. The normal thread feed, other sidebars, mobile, notifications and counts are unaffected.
+- **Moving, or settling a branch, never changes** recency, unread state, lineage or any child.
+- **Agents can read** lineage root, fork point, tree parent and side chats; they can't move bullets.
+
+## Not included
+
+Mobile, dragging, manual sibling order, moving a thread outside its own lineage, bulk actions.

@@ -1,6 +1,6 @@
 # 02 · Threads tree: display
 
-The approved look is in [`../mocks/`](../mocks/): `star` (final marks, light), `pal` (palettes),
+The approved look is in [`../mocks/`](../../mocks/): `star` (final marks, light), `pal` (palettes),
 `theme` (header dimming), `dense` (line spacing). Two differences from the mocks: **forks are indented
 one step under their lead**, and dark uses palette 3 with the s2 star.
 

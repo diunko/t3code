@@ -1,0 +1,65 @@
+# 03 · Threads tree: plan
+
+## Where it stands (2026-12-01)
+
+| Built | Commits | Fate |
+|---|---|---|
+| Display: rows, marks, project grouping, toggle | `97871cd88c` to `25b8b30dcd` | Keep |
+| Agents, Settled as a mirror, ghosts for agents | `8090edf722`, `6d31ec9504`, `217c55d541` | Keep, simplify the rules |
+| Lead and nest | `1f75e48255`, `53fa751bd1` (not pushed) | Replace |
+
+## A. The outline
+
+1. **Replace `leadAt` and `nested`** with the moved position (tree parent) and the branch fields for
+   settle and snooze. `leadAt` and `nested` were never released: remove them, their commands and event, and
+   make sure stored dev data and events that carry them still load.
+2. **Server:** outdent and indent as one "set tree parent" command, validated against the thread's lineage;
+   settle and snooze take an optional "with branch"; un-settle, un-snooze and auto-settle clear or leave it
+   unset. Keep the capability check, with a new capability name.
+3. **Tree building:** one outline per project from tree parents; ghosts for every missing ancestor; the
+   section table and rule 6; honest depth. Remove families, `pickLead`, forks-under-lead, nested rules and
+   the cap. Expect `Sidebar.tree.ts` to shrink.
+4. **Menus:** Outdent and Indent replace Make lead, Nest and Unnest.
+5. **Agent reads:** they treat any settled parent as taking its agents along today; follow the branch
+   field instead, on server and client.
+6. **Tests:** a property table (own state × ancestor states × position × branch settled or not): every
+   thread that should show has exactly one row, ghosts chain to the top level, nothing moves on activity.
+7. **User docs:** `docs/user/thread-sidebar.md`.
+
+Then an independent review, and a look on the real dev threads. Afterwards set "Harbor Lights … compacted"
+back: a test left choices on both Harbor Lights threads.
+
+## B. What agents read
+
+Root, fork point, tree parent, side chats. Changes agent-visible text, so run the evals AGENTS.md names;
+tell the user the rough cost first.
+
+## C. Polish, by the user's taste
+
+- 12 or 13px.
+- Only the newest few delegates per parent in the active tree, with "N more".
+- Unconfirmed builder choices: the side-chat bubble icon, plain project names, no branch, PR or provider
+  badges on rows, Settled rows showing the settle time.
+- A theme file from nap's colours.
+
+## Not tried yet
+
+Un-settling an agent, a running agent in Working, multi-select, keyboard jumps, two devices, the desktop
+app.
+
+## Known gaps
+
+- After a reload while the newest thread is archived, unarchiving it doesn't refetch its agents until
+  another settlement change or a reconnect.
+- A failed agent read isn't retried until the next change or reconnect.
+- "N more" can be off for parents with tasks delegated to a linked environment, or agents hidden by tags.
+- At most 300 finished agents load at once.
+
+## Facts worth keeping
+
+- The sidebar list isn't virtualized: one pure memoized pass, and unchanged rows must not re-render.
+- `thread.auto-settle` is a separate command from `thread.settle`.
+- Six active forks in the dev data have a settled ancestor; they must stay visible.
+- Agent rows are "unlisted" (`threadFamilies.unlistedThreadsAtom`): point reads find them; lists, counts,
+  pickers, notifications and caches don't.
+- More in `_archived/03-decisions-and-plan.md`, "Facts found in the code".

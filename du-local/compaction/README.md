@@ -17,13 +17,12 @@ stay verbatim. Committed on purpose, so the work can be re-evaluated later.
   - [04 · Implementation notes](./working-docs/04-implementation-notes.md): code pointers.
   - [05 · Choosing the cut, and auto-compaction](./working-docs/05-choosing-the-cut-and-auto-compaction.md):
     a **parked** proposal with open questions.
-- `runs/2026-11-29-units-fork2-claude-default/`: the first evaluation run. Scripts as they ran,
-  questions, answers, grades, a review page (`report-claude-default.html`), and copies of the
-  source and summarized sessions.
+- `runs/2026-11-29-units-fork2-claude-default/scripts/`: the first evaluation run's scripts, as they ran.
+  Its data is in the private repo `diunko/t3code-compaction-data`.
 
 ## Status (2026-11-30)
 
-**Built:** "Fork and compact up to here", commit `61b4764e81` on `du-local`. It was implemented by
+**Built:** "Fork and compact up to here", commit `bc4dc0fa86` on `du-local`. It was implemented by
 an agent from 02/04, then reviewed independently; two bugs were found and fixed. The commit
 includes the code, the tests and updates to 02/04.
 - Unit and orchestration tests pass, and the touched packages typecheck.

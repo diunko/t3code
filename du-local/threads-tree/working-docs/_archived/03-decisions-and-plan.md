@@ -4,9 +4,9 @@
 
 | Step | State |
 |---|---|
-| 1. Display | Done (`97871cd88c`, look fixes to `25b8b30dcd`) |
-| 2. Agents and Settled | Done and reviewed (`8090edf722`, `6d31ec9504`, `217c55d541`) |
-| 3. Lead and nest | Done and reviewed (`1f75e48255`, `53fa751bd1`) |
+| 1. Display | Done (`116c17a9f4`, look fixes to `8e67df66a4`) |
+| 2. Agents and Settled | Done and reviewed (`96f37dcbfa`, `8631fc730b`, `d8c1f7b89c`) |
+| 3. Lead and nest | Done and reviewed (`4a81383e64`, `f26e6e88b8`) |
 | 4. What agents read, polish | Next |
 
 **Seen working on the real dev data:** the tree in light, Iris and dark; 63 finished delegates; Settled

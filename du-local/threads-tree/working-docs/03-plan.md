@@ -4,11 +4,11 @@
 
 | Built | Commits | Fate |
 |---|---|---|
-| Display: rows, marks, project grouping, toggle | `97871cd88c` to `25b8b30dcd` | Keep |
-| Agents, Settled as a mirror, ghosts for agents | `8090edf722`, `6d31ec9504`, `217c55d541` | Keep, simplify the rules |
-| Lead and nest | `1f75e48255`, `53fa751bd1` (not pushed) | Replaced by the outline |
-| The outline (A) | `e1ce4d35ff`, `411c703c63`, `5ddd0e4c06` (not pushed) | Built, reviewed |
-| Promote (A2) | `0bd7fbbc65`, `1c11fb11b2` (not pushed) | Built, reviewed |
+| Display: rows, marks, project grouping, toggle | `116c17a9f4` to `8e67df66a4` | Keep |
+| Agents, Settled as a mirror, ghosts for agents | `96f37dcbfa`, `8631fc730b`, `d8c1f7b89c` | Keep, simplify the rules |
+| Lead and nest | `4a81383e64`, `f26e6e88b8` (not pushed) | Replaced by the outline |
+| The outline (A) | `09160b726a`, `99e47c6318`, `b345403da7` (not pushed) | Built, reviewed |
+| Promote (A2) | `e0de0253cd`, `8166340b82` (not pushed) | Built, reviewed |
 
 **Seen working:** a render of the sidebar with made-up threads, dark and light, moved and settled through
 its right-click menu. The dev data, read from a copy: the old lead and nest rows and events load, and
@@ -53,7 +53,7 @@ Then an independent review, and a look on the real dev threads.
 4. Agent reads and auto-settle follow the new positions; ghosts over a promoted chain are known.
 5. Property table over random trees and random sequences of promote, outdent and indent: no loop, one row
    per thread, promote then promoting the old parent restores the tree.
-6. Review, together with `5ddd0e4c06`.
+6. Review, together with `b345403da7`.
 
 ## B. What agents read
 

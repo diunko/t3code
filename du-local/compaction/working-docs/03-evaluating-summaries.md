@@ -92,13 +92,11 @@ summary call, and whether it hit the cache.
 
 ## Reproducing and extending
 
-The run folder contains:
-- `scripts/` exactly as run: `summarize`, `build`, `measure`, `render`, `ask`, `judge`, `checks`,
-  `report`;
-- the strategy prompt;
-- `source-session.jsonl`, a copy of the original session;
-- `summarized-session.jsonl`, the session that was evaluated;
-- all inputs and outputs, plus `report-claude-default.html`, the review page.
+- **Here:** `runs/…/scripts/`, exactly as run (`summarize`, `build`, `measure`, `render`, `ask`, `judge`,
+  `checks`, `report`), and the strategy prompt.
+- **In the private repo `diunko/t3code-compaction-data`:** the sessions, questions, answers, grades, checks and
+  the report. They hold whole conversations, the account's email and Claude Code's system prompt, so they
+  must not be committed here.
 
 The scripts are a spike:
 - **Hard-coded paths.** `config.mjs` holds absolute paths, and `sdk.mjs` re-exports the SDK from

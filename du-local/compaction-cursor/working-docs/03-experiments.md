@@ -241,7 +241,7 @@ Unit tests in `compact.test.ts`, on JSONL and SQLite fixture stores; no model ca
 
 ## Related evidence from the Claude work
 
-`du-local/compaction/runs/2026-11-29-units-fork2-claude-default/summarized-session.jsonl`: 11
+`summarized-session.jsonl` in the private data repo, case `units-fork2`: 11
 thinking blocks with original signatures after a replaced prefix, accepted by Opus 5.5.
 
 ## Left behind on disk

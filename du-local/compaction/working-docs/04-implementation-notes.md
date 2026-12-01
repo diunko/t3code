@@ -50,7 +50,7 @@ Not done:
 ## Working rules on this branch
 
 - **Branch:**
-  - Work on `du-local`, a personal branch rebased on `origin/main` and pushed to the `aibanana`
+  - Work on `du-local`, a personal branch rebased on `origin/main` and pushed to the `diunko`
     remote.
   - One commit per feature, with a conventional title and the attribution line.
   - No pull request.

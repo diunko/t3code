@@ -29,18 +29,33 @@ After **Make lead**, the former lead becomes an ordinary member, one step under 
 
 ## Sections
 
-Sections are decided per thread (pinned, active, working, snoozed, settled), as today.
-- **Split:** a working fork moves to Working and returns to its family when done. So part of a family
-  can be in each section.
-- **Subagents, side chats and nested forks stay with their parent**, in its section, even while working.
-- **Pinned:** only that thread, at the top, outside its family. Its subagents and side chats aren't
-  shown while it's pinned.
-- **Working** stays at the bottom, with the same project and family grouping.
-- **Settle and snooze** are per thread. Side chats can be settled too; a settled one is listed in the
-  Settled shelf, so it can be brought back. Subagents can't be settled.
-- **A missing parent** (settled, snoozed, in another section): members attach to the nearest ancestor
-  shown in the same section. If there's none, the most recently active member is shown as lead. The
-  stored `lead` isn't changed.
+Active, Working and Settled show the same tree: project, family, member. Sections are per thread.
+
+| Thread | Where it shows |
+|---|---|
+| Listed thread (root or fork) | Its section as today. A working fork moves to Working and returns when done |
+| Delegate, finished | Active tree under its parent, until settled by the user or by auto-settle |
+| Native subagent, finished | Settled, under its parent |
+| Any agent (delegate or native), working | Working, under its parent |
+| Any agent that needs the user | Active tree, under its parent |
+| Side chat | With its parent; settling it moves it to Settled |
+| Agents and side chats of a settled parent | Settled with it, and back if it's un-settled. **A display rule: nothing is written** |
+| Forks of a settled parent | Stay where they are |
+| An agent the user un-settled ("Keep open") | Active tree, even under a settled parent |
+| Archived | Hidden |
+
+A running or needs-you agent of a settled parent still shows in Working or the active tree.
+
+- **Delegate or native** is `creationSource` (`mcp` or `provider`).
+- **Context parents:** when a member's parent is in another section, the parent appears as a dim line
+  without a mark. Clicking it opens the thread. It doesn't count in the section's number and has no
+  actions. Forks attach to the family's shown lead instead; they don't pull in a context parent.
+- **Settle and Keep open** use the usual hover buttons on every row, agents included. No bulk actions.
+- **Pinned:** only that thread, at the top, outside its family. Its agents and side chats show in the
+  tree under it as a context parent.
+- **Nested forks** (step 3) stay with their parent.
+- **Settled** stays collapsed by default. Under each parent, the newest few agents show and "N more"
+  loads the rest on click; the browser never receives hundreds up front.
 
 ## Ordering
 

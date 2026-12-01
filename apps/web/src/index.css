@@ -1285,10 +1285,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --threads-tree-indent: 15px;
   --threads-tree-mark-size: 13px;
   --threads-tree-age-size: calc(var(--threads-tree-font-size) * 0.875);
-  --threads-tree-title: color-mix(in oklab, var(--contrast-sidebar-foreground) 96%, var(--sidebar));
+  --threads-tree-title: var(--contrast-sidebar-foreground);
   --threads-tree-title-dim: color-mix(
     in oklab,
-    var(--contrast-sidebar-foreground) 45%,
+    var(--contrast-sidebar-foreground) 62%,
     var(--contrast-sidebar-muted-foreground)
   );
   --threads-tree-project: color-mix(

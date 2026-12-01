@@ -14,7 +14,15 @@
    indistinguishable.
 9. **Split:** a working fork moves to Working and returns when done (01 "Sections").
 
+10. **Read and unread share the star:** grey and green.
+11. **Agents (2026-12-01):** delegates stay in the tree until settled; native subagents go to Settled when
+    finished; working ones go to Working. Settled mirrors Working, with dim context parents.
+12. **Settling a parent takes its agents and side chats along** (display only). Forks stay.
+
 ## Facts found in the code
+
+- **Settling doesn't cascade today.** Children settle by auto-settle; 7 delegates in the dev data are
+  open under a settled parent.
 
 - **The sidebar list isn't virtualized.** Rows are memoized with `content-visibility: auto`. Grouping
   must be one pure pass, and unchanged rows must not re-render.
@@ -40,8 +48,9 @@
 
 1. **Display only, no new server data:** the Labs toggle, grouping, ordering, rows and marks. Then the
    user looks at it with real threads (colours, 12 or 13px, how a busy list feels).
-2. **Intent:** `lead` and `nested` fields, with Make lead, Nest under parent and Unnest.
-3. **Agents and polish:** what agents read (tool text changes need the evals AGENTS.md names), and
-   whatever the user's look turns up.
+2. **Agents and Settled:** the section rules in 01, context parents, the tree look in Settled, settle and
+   Keep open on agents, and the server change that makes finished agents available.
+3. **Intent:** `lead` and `nested` fields, with Make lead, Nest under parent and Unnest.
+4. **What agents read** (tool text changes need the evals AGENTS.md names), and polish.
 
 Each step is one commit on `du-local`. Grouping and ordering are pure functions with tests.

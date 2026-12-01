@@ -6,14 +6,17 @@
 |---|---|
 | 1. Display | Done (`97871cd88c`, look fixes to `25b8b30dcd`) |
 | 2. Agents and Settled | Done and reviewed (`8090edf722`, `6d31ec9504`, `217c55d541`) |
-| 3. Lead and nest | Done and reviewed (`4c675cd70d` and its review fixes) |
+| 3. Lead and nest | Done and reviewed (`1f75e48255`, `53fa751bd1`) |
 | 4. What agents read, polish | Next |
 
 **Seen working on the real dev data:** the tree in light, Iris and dark; 63 finished delegates; Settled
 with context parents; "N more" loading.
 
-**Not tried yet:** settling or un-settling an agent (it changes real threads), a running agent in
-Working, the right-click menu, multi-select, keyboard jumps, the desktop app.
+**Also seen on the real dev server:** Make lead, putting the original back, Nest and Unnest, on the
+Harbor Lights test threads (`updatedAt` unchanged); settling agents (63 settled by the user).
+
+**Not tried yet:** un-settling an agent, a running agent in Working, a nested fork under a settled or
+working parent, multi-select, keyboard jumps, two devices, the desktop app.
 
 **Known gaps, from the step 2 review:**
 - After a reload while the newest thread is archived, unarchiving it doesn't refetch its agents until

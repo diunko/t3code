@@ -1,5 +1,28 @@
 # 03 · Threads tree: decisions and plan
 
+## Status (2026-12-01)
+
+| Step | State |
+|---|---|
+| 1. Display | Done (`97871cd88c`, look fixes to `25b8b30dcd`) |
+| 2. Agents and Settled | Done and reviewed (`8090edf722`, `6d31ec9504`, `217c55d541`) |
+| 3. Lead and nest | Next. Designed, waiting for the user's go |
+| 4. What agents read, polish | After 3 |
+
+**Seen working on the real dev data:** the tree in light, Iris and dark; 63 finished delegates; Settled
+with context parents; "N more" loading.
+
+**Not tried yet:** settling or un-settling an agent (it changes real threads), a running agent in
+Working, the right-click menu, multi-select, keyboard jumps, the desktop app.
+
+**Known gaps, from the step 2 review:**
+- After a reload while the newest thread is archived, unarchiving it doesn't refetch its agents until
+  another settlement change or a reconnect.
+- A failed agent read isn't retried until the next change or reconnect.
+- "N more" can be off for parents with tasks delegated to a linked environment, or agents hidden by
+  tags. Clicking corrects it.
+- At most 300 finished agents load at once.
+
 ## Decisions (2026-12-01)
 
 1. **Marks:** tested in mocks; see 02. Approval and question share `?`.
@@ -71,7 +94,17 @@
    user looks at it with real threads (colours, 12 or 13px, how a busy list feels).
 2. **Agents and Settled:** the section rules in 01, context parents, the tree look in Settled, settle and
    Keep open on agents, and the server change that makes finished agents available.
-3. **Intent:** `lead` and `nested` fields, with Make lead, Nest under parent and Unnest.
-4. **What agents read** (tool text changes need the evals AGENTS.md names), and polish.
+3. **Intent:** `lead` and `nested` thread fields, on the server.
+   - **Make lead**, on a fork or on the original, from the right-click and thread menus. The former lead
+     moves one step under the new one. Agents stay with their own parent.
+   - **Nest under parent** / **Unnest**, on forks, in the same menus. Not on hover.
+   - Lineage never changes. A settled lead is replaced on screen and returns when un-settled.
+4. **What agents read** (tool text changes need the evals AGENTS.md names; tell the user the rough cost
+   first), and polish:
+   - 12 or 13px. Stay at 12 unless the user wants to try 13.
+   - Only the newest few delegates per parent, with "N more", if long lists get tiring.
+   - Unconfirmed builder choices: the side-chat bubble icon, plain project names, no branch, PR or
+     provider badges on rows, a pinned thread's members, and decision 13.
+   - A theme file from nap's light-blue and dark colours, if the user still wants it.
 
 Each step is one commit on `du-local`. Grouping and ordering are pure functions with tests.

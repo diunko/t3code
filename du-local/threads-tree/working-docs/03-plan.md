@@ -7,11 +7,14 @@
 | Display: rows, marks, project grouping, toggle | `97871cd88c` to `25b8b30dcd` | Keep |
 | Agents, Settled as a mirror, ghosts for agents | `8090edf722`, `6d31ec9504`, `217c55d541` | Keep, simplify the rules |
 | Lead and nest | `1f75e48255`, `53fa751bd1` (not pushed) | Replaced by the outline |
-| The outline (A) | `feat: threads tree as an outline` | Built, reviewed |
+| The outline (A) | `e1ce4d35ff`, `411c703c63`, `5ddd0e4c06` (not pushed) | Built; the first two reviewed |
 
 **Seen working:** a render of the sidebar with made-up threads, dark and light, moved and settled through
 its right-click menu. The dev data, read from a copy: the old lead and nest rows and events load, and
 all active forks with settled ancestors show under them.
+
+**Seen on the real dev server:** the outline with ghosts over old settled parents; Outdent, Indent, and
+settling and un-settling a whole branch, on the Harbor Lights test threads.
 
 **Left from lead and nest:** nothing but the `thread.tree-updated` event, which moves now use. Stored
 `leadAt` and `nested` are unknown fields and dropped when read.
@@ -51,8 +54,12 @@ tell the user the rough cost first.
 
 ## Not tried yet
 
-Un-settling an agent, a running agent in Working, multi-select, keyboard jumps, two devices, the desktop
-app.
+A branch with something running or asking, snoozing a branch, un-settling one thread inside a settled
+branch, a running agent in Working, multi-select, keyboard jumps, two devices, the desktop app. `5ddd0e4c06`
+(what stays out of a branch, auto-settle inside one) has tests but no independent review.
+
+**When merging into a running dev server:** a new `packages/shared` export breaks the web app until Vite
+restarts; touching `apps/web/vite.config.ts` restarts it.
 
 ## Known gaps
 

@@ -21,6 +21,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Result from "effect/Result";
@@ -38,6 +39,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -56,6 +58,7 @@ const layerTest = Layer.mergeAll(
   layerDatabase,
   ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
   EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
+  ThreadCommandExecutor.layer,
   ProviderReplayHarness.layerWithRegistry(
     { name: "control-reads" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
@@ -460,7 +463,7 @@ it.effect("promotes a thread over its parent in one command, and back", () =>
     assert.deepEqual(yield* outbox.listByCommandId(commandId), []);
     // Nothing else about either thread changes.
     assert.deepEqual(yield* Effect.forEach(ids, (id) => projections.getThread(id)), [
-      { ...before[0]!, treeParent: rootId },
+      { ...before[0]!, treeParent: rootId, treeMovedAt: yield* DateTime.now },
       { ...before[1]!, treeParent: thread },
       before[2]!,
     ]);
@@ -613,6 +616,77 @@ it.effect("takes turns between concurrent moves, also of different threads", () 
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("counts a move, but not one within a branch that stays put away", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const { rootId, member, move, promote } = yield* seedThreadTree("counts");
+    const now = yield* DateTime.now;
+    const settled = { settledOverride: "settled", settledAt: now, settledBranch: true } as const;
+    const fork = (id: string, parentThreadId: ThreadId, rest = {}) =>
+      member(id, { relationshipToParent: "fork", parentThreadId }, rest);
+    const top = yield* fork("top", rootId, settled);
+    const taken = yield* fork("taken", top);
+    const deep = yield* fork("deep", taken);
+    const deeper = yield* fork("deeper", deep);
+    const kept = yield* fork("kept", top, {
+      settledOverride: "active",
+      unsettledAt: DateTime.add(now, { minutes: 1 }),
+    });
+    const underKept = yield* fork("under-kept", kept);
+    const besideKept = yield* fork("beside-kept", kept);
+    yield* TestClock.adjust("1 hour");
+    const movedAt = (threadId: ThreadId) =>
+      projections.getThread(threadId).pipe(Effect.map((thread) => thread.treeMovedAt ?? null));
+
+    yield* move(deeper, taken);
+    assert.isNull(yield* movedAt(deeper));
+    yield* promote(deep, taken);
+    assert.deepEqual([yield* movedAt(deep), yield* movedAt(taken)], [null, null]);
+    // Out of the branch, and from where it was kept out of it.
+    yield* move(deep, "top-level");
+    yield* promote(underKept, kept);
+    yield* move(besideKept, top);
+    const later = yield* DateTime.now;
+    assert.deepEqual(yield* Effect.forEach([deep, underKept, kept, besideKept], movedAt), [
+      later,
+      later,
+      null,
+      later,
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("holds up only the moves of a thread that is busy", () =>
+  Effect.gen(function* () {
+    const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+    const { rootId, member, move, promote, places } = yield* seedThreadTree("busy");
+    const fork = (id: string, parentThreadId: ThreadId) =>
+      member(id, { relationshipToParent: "fork", parentThreadId });
+    const a = yield* fork("a", rootId);
+    const b = yield* fork("b", a);
+    const c = yield* fork("c", rootId);
+    const d = yield* fork("d", c);
+    const waiting = yield* executor.withLock(
+      c,
+      Effect.gen(function* () {
+        // The promotes each name the other's thread first, and neither may wait for the other.
+        const held = yield* Effect.forEach(
+          [move(c, "top-level"), promote(d, c), promote(c, d), move(c, rootId)],
+          (effect) => Effect.forkDetach(effect, { startImmediately: true }),
+        );
+        yield* promote(b, a);
+        assert.deepEqual(yield* places(a, b, c, d), [b, rootId, null, null]);
+        // Giving up leaves nothing locked.
+        yield* Fiber.interrupt(held[3]!);
+        return held.slice(0, 3);
+      }),
+    );
+    yield* Effect.forEach(waiting, Fiber.join);
+    assert.deepEqual(yield* places(c, d), ["top-level", null]);
+    assert.deepEqual(yield* executor.activeKeys, []);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("moves a fork within its lineage without touching anything else on the thread", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -645,12 +719,17 @@ it.effect("moves a fork within its lineage without touching anything else on the
         ["thread.tree-updated"],
       );
       assert.deepEqual(yield* outbox.listByCommandId(storedEvents[0]!.commandId!), []);
-      assert.deepEqual(yield* projections.getThread(threadId), { ...before, treeParent });
+      assert.deepEqual(yield* projections.getThread(threadId), {
+        ...before,
+        treeParent,
+        treeMovedAt: yield* DateTime.now,
+      });
       const { treeParent: _, ...restOfShell } = beforeShell!;
-      assert.deepEqual(
-        yield* projections.getThreadShell(threadId),
-        treeParent === null ? restOfShell : { ...restOfShell, treeParent },
-      );
+      assert.deepEqual(yield* projections.getThreadShell(threadId), {
+        ...restOfShell,
+        ...(treeParent === null ? {} : { treeParent }),
+        treeMovedAt: yield* DateTime.now,
+      });
     }
 
     yield* run("thread.archive", other);

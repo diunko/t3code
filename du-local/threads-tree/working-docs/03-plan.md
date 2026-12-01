@@ -7,8 +7,8 @@
 | Display: rows, marks, project grouping, toggle | `97871cd88c` to `25b8b30dcd` | Keep |
 | Agents, Settled as a mirror, ghosts for agents | `8090edf722`, `6d31ec9504`, `217c55d541` | Keep, simplify the rules |
 | Lead and nest | `1f75e48255`, `53fa751bd1` (not pushed) | Replaced by the outline |
-| The outline (A) | `e1ce4d35ff`, `411c703c63`, `5ddd0e4c06` (not pushed) | Built; the first two reviewed |
-| Promote (A2) | `feat: promote a thread over its parent in the threads tree` (not pushed) | Built; not reviewed |
+| The outline (A) | `e1ce4d35ff`, `411c703c63`, `5ddd0e4c06` (not pushed) | Built, reviewed |
+| Promote (A2) | `feat: promote a thread over its parent in the threads tree` (not pushed) | Built, reviewed |
 
 **Seen working:** a render of the sidebar with made-up threads, dark and light, moved and settled through
 its right-click menu. The dev data, read from a copy: the old lead and nest rows and events load, and
@@ -71,17 +71,16 @@ tell the user the rough cost first.
 ## Not tried yet
 
 A branch with something running or asking, snoozing a branch, un-settling one thread inside a settled
-branch, a running agent in Working, multi-select, keyboard jumps, two devices, the desktop app. `5ddd0e4c06`
-(what stays out of a branch, auto-settle inside one) has tests but no independent review.
+branch, a running agent in Working, multi-select, keyboard jumps, two devices, the desktop app.
 
 **When merging into a running dev server:** a new `packages/shared` export breaks the web app until Vite
 restarts; touching `apps/web/vite.config.ts` restarts it.
 
 ## Known gaps
 
-- A thread promoted or outdented out of a settled branch can auto-settle right away when it is idle for long.
-- The latest promoted-over thread isn't always first when the threads passed aren't in one line. Their
-  order can't be told from the links alone.
+- A shown thread that is moved to where a settled branch takes it shows in Settled until the server answers.
+- The latest promoted-over thread isn't always first when the threads passed aren't in one line. The
+  oldest is.
 - Outdented onto a level that has no lineage with it, a thread can pass for a promoted-over one when what
   it came from is elsewhere.
 - A server with the outline but without Promote still offers it; the command fails and the rows go back.
@@ -94,7 +93,7 @@ restarts; touching `apps/web/vite.config.ts` restarts it.
 - Snoozing a branch-snoozed thread again from elsewhere brings the branch back. Keeping it would also
   move its time, and take threads that had stayed out.
 - A thread a branch held can auto-settle right after the branch returns when its pull request merged or
-  closed, as after a snooze of its own.
+  closed, as after a snooze of its own. The same goes for one that was moved out of it.
 - Auto-settle doesn't see a branch across linked environments, or past an archived ancestor.
 - Until a side chat's settled ancestors are read, or when that read fails, an idle one has no row.
 - A failed agent read isn't retried until the next change or reconnect.

@@ -535,6 +535,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
   treeParent: Schema.optional(Schema.NullOr(ThreadTreeParent)),
+  /** When the user last moved it, other than within a branch that stayed put away. */
+  treeMovedAt: Schema.optional(Schema.DateTimeUtc),
   /** The user's last settle took the branch. In force only while `settledOverride` is settled. */
   settledBranch: Schema.optional(Schema.Boolean),
   /** The user's last snooze took the branch. In force only while snoozed. */
@@ -2244,6 +2246,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
   treeParent: Schema.optional(Schema.NullOr(ThreadTreeParent)),
+  /** When the user last moved it, other than within a branch that stayed put away. */
+  treeMovedAt: Schema.optional(Schema.DateTimeUtc),
   /** The user's last settle took the branch. In force only while `settledOverride` is settled. */
   settledBranch: Schema.optional(Schema.Boolean),
   /** The user's last snooze took the branch. In force only while snoozed. */
@@ -2408,6 +2412,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  treeMovedAt: Schema.optional(Schema.DateTimeUtcFromString),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtcFromString).pipe(
@@ -2853,6 +2858,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  treeMovedAt: Schema.optional(Schema.DateTimeUtcFromString),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   titleRegeneration: Schema.optional(
     Schema.NullOr(

@@ -136,6 +136,7 @@ it.effect.each(["provider", "mcp"] as const)(
         pinOrderKey: "a0",
         autoSettleDisabledAt: parentCreatedAt,
         treeParent: "top-level" as const,
+        treeMovedAt: parentCreatedAt,
         settledBranch: true,
         snoozedBranch: true,
       };
@@ -158,6 +159,7 @@ it.effect.each(["provider", "mcp"] as const)(
       assert.isNull(childThread.pinOrderKey);
       assert.isNull(childThread.autoSettleDisabledAt);
       assert.isNull(childThread.treeParent);
+      assert.isUndefined(childThread.treeMovedAt);
       assert.isFalse(childThread.settledBranch);
       assert.isFalse(childThread.snoozedBranch);
 

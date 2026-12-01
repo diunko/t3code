@@ -27,6 +27,8 @@ Top to bottom: pinned rows, the active tree, Working, Snoozed, Settled. Active, 
 - **If the tree parent is deleted, archived or not known,** the nearest existing lineage ancestor of it is
   used, otherwise top level. Past one this side doesn't hold, that is the lineage's root. A tree parent
   that isn't a lineage ancestor: the thread's place by lineage. The stored choice isn't changed.
+- **A move holds off auto-settle** for the thread and what hangs under it, like activity, and doesn't hide
+  a thread: see [Sections](#sections).
 - **Offered on forks,** and Outdent on a promoted-over root. Not on subagents, delegates or side chats.
 
 ### Promote
@@ -49,8 +51,8 @@ G                 G
 - **T's children stay with T; P's other children stay with P.** G's other children are untouched.
 - **Promoted-over threads come first** among T's children, the latest first, for good. The others follow
   in the usual order, also when one of them needs the user. No stored order: such a thread comes before
-  T in the lineage, or has no lineage with T and wasn't outdented. "Latest" is the one highest in the
-  lineage, which holds while a thread climbs its own line. What was outdented from them comes right after.
+  T in the lineage, or has no lineage with T and wasn't outdented. "Latest" is the oldest one, which
+  holds while a thread climbs its own line. What was outdented from them comes right after.
 - **Threads outdented from P** stay at their level, right after T.
 - **Undo is promoting P:** it gives back exactly the tree before.
 - **Again and again** climbs one level each time. At the top level there's nothing to promote over.
@@ -82,10 +84,11 @@ G                 G
 | Archived | Hidden. Its finished agents and side chats too, when no ancestor of theirs is left |
 
 - **A branch takes what is older than its settle or snooze.** A thread stays out while it is working or
-  asks, and once something happened to it after: a result, a failure, an un-settle ("Keep open"), a wake,
-  its creation. That must be newer than every branch above it; the nearest one that takes it decides. An
+  asks, and once something happened to it after: a result, a failure, an un-settle ("Keep open"), a move,
+  a wake, its creation. That must be newer than every branch above it; the nearest one that takes it decides. An
   agent's result doesn't count: it goes to its parent. Where a time is missing, the thread stays out.
-- **An un-settle after that keeps the thread's own branch out too.**
+- **An un-settle or a move after that keeps the thread's own branch out too.** A move that leaves a thread
+  in a branch that had taken it doesn't count.
 - **Its own pin, snooze or settle wins.**
 - **Until an ancestor is known** (the first moment after connecting, or a failed read) its branch isn't
   either, so the thread shows in its own section.

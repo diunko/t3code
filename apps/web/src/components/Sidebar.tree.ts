@@ -348,7 +348,7 @@ export function buildSidebarTree<TGroup extends TreeGroup, T extends TreeThread>
   const threadByKey = new Map(input.threads.map((thread) => [keyOf(thread), thread] as const));
   const kindOf = (thread: T) => sidebarTreeKind(thread, input.delegatedUnderParent);
   const isMember = (thread: T) => followsSidebarTreeParent(kindOf(thread));
-  const { parentOf, outdentedFrom, isPromotedOver, isFrom } = makeTreePositions<T>(
+  const { parentOf, outdentedFrom, isPromotedOver } = makeTreePositions<T>(
     (ref) => threadByKey.get(scopedThreadKey(ref)),
     input.delegatedUnderParent,
   );
@@ -489,24 +489,16 @@ export function buildSidebarTree<TGroup extends TreeGroup, T extends TreeThread>
       return node.urgency;
     };
     /**
-     * Promoted-over ones first, the last one passed leading: it has the fewest lineage ancestors
-     * among them. Then what was outdented from those, and the others with the most urgent branch
+     * Promoted-over ones first, the last one passed leading: it is the oldest, as they were passed
+     * up the lineage. Then what was outdented from those, and the others with the most urgent branch
      * first. An outdented one goes with the one it came out of.
      */
     const arrange = (siblings: ReadonlyArray<TreeNode<T>>): Array<TreeNode<T>> => {
       const among = new Set(siblings);
       const passed = new Set(siblings.filter(({ thread }) => isPromotedOver(thread)));
-      const depthOf = ({ thread }: TreeNode<T>) =>
-        [...passed].filter((other) => isFrom(thread, other.thread.id)).length;
       const compareIds = (left: T, right: T) =>
         left.id.localeCompare(right.id) || left.environmentId.localeCompare(right.environmentId);
-      const first = [...passed]
-        .map((node) => ({ node, depth: depthOf(node) }))
-        .sort(
-          (left, right) =>
-            left.depth - right.depth || compareIds(left.node.thread, right.node.thread),
-        )
-        .map(({ node }) => node);
+      const first = [...passed].sort((left, right) => compareThreadAge(left.thread, right.thread));
       const leaderOf = withoutLoops<TreeNode<T>>(
         (node) => {
           const from = passed.has(node) ? null : outdentedFrom(node.thread);

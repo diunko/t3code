@@ -182,6 +182,7 @@ export interface EnvironmentThreadShell {
   readonly pinnedAt: string | null;
   readonly autoSettleDisabledAt?: string | null;
   readonly treeParent?: import("@t3tools/contracts").ThreadTreeParent | null;
+  readonly treeMovedAt?: string | null;
   readonly settledBranch?: boolean;
   readonly snoozedBranch?: boolean;
   readonly lastSnoozeWakeAt?: string | null;
@@ -346,6 +347,7 @@ export function presentThreadShell(
     pinnedAt: nullableIso(thread.pinnedAt ?? null),
     autoSettleDisabledAt: nullableIso(thread.autoSettleDisabledAt ?? null),
     treeParent: thread.treeParent ?? null,
+    treeMovedAt: nullableIso(thread.treeMovedAt ?? null),
     settledBranch: thread.settledBranch ?? false,
     snoozedBranch: thread.snoozedBranch ?? false,
     lastSnoozeWakeAt: nullableIso(thread.lastSnoozeWakeAt ?? null),

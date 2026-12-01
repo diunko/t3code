@@ -78,7 +78,7 @@ import {
   managedRuntimeModeCeilingMessage,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
-import { makeThreadTree } from "@t3tools/shared/threadTree";
+import { makeThreadTree, resolveThreadBranch } from "@t3tools/shared/threadTree";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import {
@@ -3277,6 +3277,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return threads;
   });
 
+  /** When a move counts as made; a thread that stays in a put-away branch is not taken out of it. */
+  const threadTreeMove = (
+    threads: ReadonlyMap<ThreadId, OrchestrationV2AppThread>,
+    moved: OrchestrationV2AppThread,
+    now: DateTime.Utc,
+    other?: OrchestrationV2AppThread,
+  ) => {
+    const isPutAway = (places: ReadonlyMap<ThreadId, OrchestrationV2AppThread>) =>
+      resolveThreadBranch(places.get(moved.id) ?? moved, {
+        parentOf: makeThreadTree<OrchestrationV2AppThread>((_near, id) => places.get(id)).parentOf,
+        isSnoozed: (top) =>
+          top.snoozedUntil != null && DateTime.isGreaterThan(top.snoozedUntil, now),
+        // Its own news counts the same in both places.
+        newsAtMs: () => -Infinity,
+      }) !== null;
+    const after = new Map(threads).set(moved.id, moved);
+    if (other !== undefined) after.set(other.id, other);
+    return isPutAway(threads) && isPutAway(after) ? moved : { ...moved, treeMovedAt: now };
+  };
+
   const dispatchThreadTreePromote = Effect.fn("orchestrationV2.dispatch.threadTreePromote")(
     function* (
       command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.tree-promote" }>,
@@ -3305,10 +3325,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       // The promoted thread first, so a client between the two events has no loop.
-      for (const payload of [
-        { ...thread, treeParent: promotion.treeParent },
-        { ...promotion.parent, treeParent: promotion.parentTreeParent },
-      ]) {
+      const parent = { ...promotion.parent, treeParent: promotion.parentTreeParent };
+      const promoted = { ...thread, treeParent: promotion.treeParent };
+      for (const payload of [threadTreeMove(threads, promoted, now, parent), parent]) {
         yield* emit(
           events,
           command,
@@ -3498,6 +3517,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} is archived.`,
       });
     }
+    let movedThread = thread;
     if (command.type === "thread.tree-parent.set") {
       const { treeParent } = command;
       const threads = yield* loadThreadTree([command.threadId]);
@@ -3526,6 +3546,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Thread ${command.threadId} ${refusal}.`,
         });
       }
+      movedThread = threadTreeMove(threads, { ...thread, treeParent }, yield* DateTime.now);
     }
     // Reject reorder after unpin so a raced request cannot restore a cleared pin.
     if (command.type === "thread.pin.reorder" && thread.pinnedAt == null) {
@@ -3943,7 +3964,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         // Where a thread sits in the sidebar is not activity, so updatedAt stays.
         case "thread.tree-parent.set":
-          return { ...thread, treeParent: command.treeParent };
+          return movedThread;
         case "thread.mark-unread": {
           // Retire the wake before rewinding the visit, preserving its settlement timer.
           const snoozeExpired =
@@ -14425,22 +14446,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         ),
       );
-    // Each move is checked against the other threads' places, so moves take turns.
+    // Each move is checked against the other threads' places, so moves take turns. The tree's lock
+    // comes last, so a thread that is busy holds up only its own moves.
     if (command.type === "thread.tree-parent.set") {
-      return yield* threadTreeLock.withPermit(dispatch);
+      return yield* threadDispatch.withLock(
+        command.threadId,
+        threadTreeLock.withPermit(dispatchWithReceiptEffect(command)),
+      );
     }
     if (command.type === "thread.tree-promote") {
-      const thread = yield* findThread(command.threadId);
-      const parent = yield* findThread(command.parentThreadId);
-      // Nothing holding another lock waits for a listed thread's; dispatch rejects all others.
+      const { threadId, parentThreadId } = command;
+      const thread = yield* findThread(threadId);
+      const parent = yield* findThread(parentThreadId);
+      // Nothing else holding a lock waits for a listed thread's; dispatch rejects all others.
       const ownsBoth =
         thread !== null &&
         parent !== null &&
-        thread.id !== parent.id &&
+        threadId !== parentThreadId &&
         isListedThreadLineage(thread.lineage) &&
         isListedThreadLineage(parent.lineage);
-      return yield* threadTreeLock.withPermit(
-        ownsBoth ? threadDispatch.withLock(parent.id, dispatch) : dispatch,
+      return yield* (ownsBoth ? [threadId, parentThreadId].toSorted() : [threadId]).reduceRight(
+        (locked, id) => threadDispatch.withLock(id, locked),
+        threadTreeLock.withPermit(dispatchWithReceiptEffect(command)),
       );
     }
     // Answering a message-mode question can also start a follow-up.

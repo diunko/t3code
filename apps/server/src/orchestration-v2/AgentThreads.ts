@@ -24,6 +24,7 @@ type IndexEntry = Pick<
   | "settledOverride"
   | "settledBranch"
   | "treeParent"
+  | "treeMovedAt"
   | "createdAt"
   | "settledAt"
   | "unsettledAt"

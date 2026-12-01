@@ -798,7 +798,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
   it.effect.each<{
     readonly name: string;
     readonly parent: Partial<ProjectionStore.ActiveShellIndexEntry>;
-    readonly moved?: ProjectionStore.ActiveShellIndexEntry["treeParent"];
+    readonly child?: Partial<ProjectionStore.ActiveShellIndexEntry>;
     readonly settles: boolean;
   }>([
     { name: "active", parent: {}, settles: true },
@@ -810,8 +810,37 @@ describe("ThreadSettlementServiceV2 worker", () => {
         settledBranch: true,
         treeParent: ThreadId.make("child"),
       },
-      moved: "top-level",
+      child: { treeParent: "top-level" },
       settles: true,
+    },
+    {
+      name: "settled with its branch, that it was moved out of just now",
+      parent: { settledOverride: "settled", settledAt: at(-2 * DAY_MS), settledBranch: true },
+      child: { treeParent: "top-level", treeMovedAt: at(-DAY_MS) },
+      settles: false,
+    },
+    {
+      name: "moved with what hangs under it just now",
+      parent: { treeParent: "top-level", treeMovedAt: at(-DAY_MS) },
+      settles: false,
+    },
+    {
+      name: "the one that was promoted over it, settled with its branch since",
+      parent: {
+        settledOverride: "settled",
+        settledAt: at(-2 * DAY_MS),
+        settledBranch: true,
+        treeParent: "top-level",
+      },
+      child: {
+        treeParent: ThreadId.make("parent"),
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make("child"),
+        },
+      },
+      settles: false,
     },
     {
       name: "settled with its branch, with half of a promote",
@@ -864,59 +893,63 @@ describe("ThreadSettlementServiceV2 worker", () => {
       parent: { snoozedBranch: true, snoozedUntil: at(-DAY_MS), snoozedAt: at(-5 * DAY_MS) },
       settles: false,
     },
-  ])("auto-settles an idle child whose parent is $name: $settles", ({ parent, moved, settles }) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        yield* TestClock.setTime(NOW_MS);
-        const parentId = ThreadId.make("parent");
-        const child = makeThread("child", {
-          createdAt: at(-30 * DAY_MS),
-          latestUserMessageAt: at(-10 * DAY_MS),
-          latestRunCompletedAt: at(-10 * DAY_MS),
-          lineage: {
-            parentThreadId: parentId,
-            relationshipToParent: "fork",
-            rootThreadId: parentId,
-          },
-        });
-        const entry: ProjectionStore.ActiveShellIndexEntry = {
-          ...child,
-          settledBranch: false,
-          snoozedBranch: false,
-          latestRunCompletedAt: child.latestRunCompletedAt ?? null,
-          pinnedAt: null,
-          snoozedUntil: null,
-          failed: false,
-          mayBeLive: false,
-        };
-        const fixture = yield* makeHarness({
-          snapshot: makeSnapshot([child]),
-          settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: 3 },
-          index: [
-            { ...entry, ...(moved && { treeParent: moved }) },
-            {
-              ...entry,
-              id: parentId,
-              lineage: {
-                parentThreadId: null,
-                relationshipToParent: null,
-                rootThreadId: parentId,
-              },
-              ...parent,
+  ])(
+    "auto-settles an idle child whose parent is $name: $settles",
+    ({ parent, child: own, settles }) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const parentId = ThreadId.make("parent");
+          const child = makeThread("child", {
+            createdAt: at(-30 * DAY_MS),
+            latestUserMessageAt: at(-10 * DAY_MS),
+            latestRunCompletedAt: at(-10 * DAY_MS),
+            lineage: {
+              parentThreadId: parentId,
+              relationshipToParent: "fork",
+              rootThreadId: parentId,
             },
-          ],
-        });
-        yield* Effect.gen(function* () {
-          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-          yield* service.drain;
-          assert.deepEqual(
-            (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
-            settles ? [child.id] : [],
-          );
-        }).pipe(Effect.provide(fixture.layer));
-      }),
-    ),
+            ...own,
+          });
+          const entry: ProjectionStore.ActiveShellIndexEntry = {
+            ...child,
+            settledBranch: false,
+            snoozedBranch: false,
+            latestRunCompletedAt: child.latestRunCompletedAt ?? null,
+            pinnedAt: null,
+            snoozedUntil: null,
+            failed: false,
+            mayBeLive: false,
+          };
+          const fixture = yield* makeHarness({
+            snapshot: makeSnapshot([child]),
+            settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: 3 },
+            index: [
+              { ...entry, ...own },
+              {
+                ...entry,
+                treeParent: null,
+                id: parentId,
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: parentId,
+                },
+                ...parent,
+              },
+            ],
+          });
+          yield* Effect.gen(function* () {
+            const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+            yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+            yield* service.drain;
+            assert.deepEqual(
+              (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
+              settles ? [child.id] : [],
+            );
+          }).pipe(Effect.provide(fixture.layer));
+        }),
+      ),
   );
   it.effect("settles a merged pull request stored only in the thread links", () =>
     Effect.scoped(

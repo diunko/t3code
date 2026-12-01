@@ -52,6 +52,8 @@ type Spec = {
   readonly unsettled?: number;
   /** Hour it was created; before the others' settle or snooze when left out. */
   readonly created?: number;
+  /** Hour the user moved it. */
+  readonly movedAt?: number;
   readonly moved?: string;
   readonly overrides?: Partial<Thread>;
 };
@@ -116,6 +118,7 @@ function thread(spec: Spec): Thread {
     settledOverride: spec.override ?? null,
     unsettledAt: spec.override === "active" ? atHour(spec.unsettled ?? 12) : null,
     treeParent: (spec.moved as ThreadTreeParent | undefined) ?? null,
+    treeMovedAt: spec.movedAt === undefined ? null : atHour(spec.movedAt),
     ...(spec.branch && spec.override === "settled"
       ? { settledAt: since, settledBranch: true }
       : spec.branch
@@ -306,12 +309,26 @@ describe("buildSidebarTree", () => {
       active: ["p", "  newer", "  root", "    a", "    b", "    z", "  c", "    under-c"],
     },
     {
+      name: "keeps a thread that was moved in or into a put-away branch, with what hangs under it",
+      input: {
+        active: [
+          fork("kept", "root", 3, { override: "active", moved: "t" }),
+          fork("t", "kept", 2, { moved: "root", movedAt: 11 }),
+          fork("of-t", "t", 2),
+          fork("moved-before", "kept", 1, { moved: "root", movedAt: 9 }),
+        ],
+        settled: [{ ...root, ...settledBranch }],
+      },
+      active: ["p", "  (root)", "    t", "      kept", "      of-t"],
+      settled: ["p", "  root", "    moved-before"],
+    },
+    {
       name: "puts promoted-over threads first, the last one passed leading, whatever is urgent",
       input: {
         active: [
-          { ...root, moved: "t" },
-          fork("a", "root", 1, { moved: "t" }),
-          fork("t", "a", 2, { moved: "top-level" }),
+          { ...root, moved: "t", created: 1 },
+          fork("a", "root", 1, { moved: "t", created: 2 }),
+          fork("t", "a", 2, { moved: "top-level", created: 3 }),
           fork("of-t", "t", 9, { state: "input" }),
           fork("of-a", "a", 8),
           // Outdented from under the passed ones since.

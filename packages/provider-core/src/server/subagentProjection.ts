@@ -94,6 +94,7 @@ export function makeSubagentChildThread(input: {
     pinOrderKey: null,
     autoSettleDisabledAt: null,
     treeParent: null,
+    treeMovedAt: undefined,
     settledBranch: false,
     snoozedBranch: false,
     // A guest link belongs to the thread it was made for.

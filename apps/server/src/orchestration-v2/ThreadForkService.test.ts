@@ -145,6 +145,7 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
       activeOrderKey: "a1",
       autoSettleDisabledAt: snoozedAt,
       treeParent: "top-level",
+      treeMovedAt: snoozedAt,
       settledBranch: true,
       snoozedBranch: true,
       delegatedFrom: {
@@ -170,6 +171,7 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
     assert.isNull(result.targetThread.activeOrderKey);
     assert.isNull(result.targetThread.autoSettleDisabledAt);
     assert.isNull(result.targetThread.treeParent);
+    assert.isUndefined(result.targetThread.treeMovedAt);
     assert.isFalse(result.targetThread.settledBranch);
     assert.isFalse(result.targetThread.snoozedBranch);
     assert.isUndefined(result.targetThread.delegatedFrom);

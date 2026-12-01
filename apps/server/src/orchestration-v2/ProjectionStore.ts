@@ -197,6 +197,7 @@ export type ProjectionThreadPullRequests = Pick<
 export type ProjectionSettlementCandidate = Pick<
   OrchestrationV2ThreadShell,
   | "lineage"
+  | "treeParent"
   | "id"
   | "projectId"
   | "branch"
@@ -434,6 +435,7 @@ export interface ActiveShellIndexEntry extends Pick<
   | "settledBranch"
   | "snoozedBranch"
   | "treeParent"
+  | "treeMovedAt"
   | "createdAt"
   | "unsettledAt"
   | "pinnedAt"
@@ -1594,6 +1596,7 @@ const linkCardStillAsks = (
 function threadTreeShellFields(thread: OrchestrationV2AppThread) {
   return {
     ...(thread.treeParent == null ? {} : { treeParent: thread.treeParent }),
+    ...(thread.treeMovedAt === undefined ? {} : { treeMovedAt: thread.treeMovedAt }),
     ...(thread.settledBranch ? { settledBranch: true } : {}),
     ...(thread.snoozedBranch ? { snoozedBranch: true } : {}),
     ...(thread.lastSnoozeWakeAt == null ? {} : { lastSnoozeWakeAt: thread.lastSnoozeWakeAt }),
@@ -7319,6 +7322,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         readonly settled_branch: number | null;
         readonly snoozed_branch: number | null;
         readonly tree_parent: string | null;
+        readonly tree_moved_at: string | null;
         readonly created_at: string;
         readonly unsettled_at: string | null;
         readonly pinned_at: string | null;
@@ -7342,6 +7346,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           json_extract(t.payload_json, '$.settledBranch') AS settled_branch,
           json_extract(t.payload_json, '$.snoozedBranch') AS snoozed_branch,
           json_extract(t.payload_json, '$.treeParent') AS tree_parent,
+          json_extract(t.payload_json, '$.treeMovedAt') AS tree_moved_at,
           json_extract(t.payload_json, '$.createdAt') AS created_at,
           json_extract(t.payload_json, '$.unsettledAt') AS unsettled_at,
           json_extract(t.payload_json, '$.pinnedAt') AS pinned_at,
@@ -7417,6 +7422,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         settledBranch: row.settled_branch === 1,
         snoozedBranch: row.snoozed_branch === 1,
         treeParent: row.tree_parent === null ? null : ThreadId.make(row.tree_parent),
+        ...(row.tree_moved_at === null
+          ? {}
+          : { treeMovedAt: DateTime.makeUnsafe(row.tree_moved_at) }),
         createdAt: DateTime.makeUnsafe(row.created_at),
         unsettledAt: row.unsettled_at === null ? null : DateTime.makeUnsafe(row.unsettled_at),
         pinnedAt: row.pinned_at === null ? null : DateTime.makeUnsafe(row.pinned_at),

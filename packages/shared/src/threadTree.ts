@@ -15,6 +15,7 @@ export interface ThreadTreeNode extends Pick<
   "id" | "lineage" | "settledOverride"
 > {
   readonly treeParent?: ThreadTreeParent | null | undefined;
+  readonly treeMovedAt?: ThreadTime;
   readonly settledBranch?: boolean | undefined;
   readonly snoozedBranch?: boolean | undefined;
   readonly createdAt: ThreadTime;
@@ -215,14 +216,18 @@ export function threadResultAtMs(thread: {
   return thread.isAgent ? -Infinity : (toMs(thread.completedAt) ?? -Infinity);
 }
 
-function unsettledAtMs(thread: ThreadTreeNode): number {
-  return toMs(thread.unsettledAt) ?? (thread.settledOverride === "active" ? Infinity : -Infinity);
+/** When the user last took it, and what hangs under it, out of a branch. */
+function keptOutAtMs(thread: ThreadTreeNode): number {
+  return Math.max(
+    toMs(thread.unsettledAt) ?? (thread.settledOverride === "active" ? Infinity : -Infinity),
+    toMs(thread.treeMovedAt) ?? -Infinity,
+  );
 }
 
 /**
  * The nearest tree ancestor whose settle or snooze takes this thread along. It takes what is older:
- * a thread stays out once it has a result, is un-settled, wakes or is created after. Un-settling one
- * keeps its own branch out too. Where a time is missing, the thread stays out.
+ * a thread stays out once it has a result, is un-settled, moved, wakes or is created after.
+ * Un-settling or moving one keeps its own branch out too. Where a time is missing, the thread stays out.
  */
 export function resolveThreadBranch<T extends ThreadTreeNode>(
   thread: T,
@@ -238,7 +243,7 @@ export function resolveThreadBranch<T extends ThreadTreeNode>(
     input.newsAtMs(thread),
     toMs(thread.createdAt) ?? Infinity,
     toMs(thread.lastSnoozeWakeAt) ?? -Infinity,
-    unsettledAtMs(thread),
+    keptOutAtMs(thread),
   );
   for (
     let top = input.parentOf(thread);
@@ -254,7 +259,7 @@ export function resolveThreadBranch<T extends ThreadTreeNode>(
           : null;
     const putAwayAt = state === "snoozed" ? top.snoozedAt : top.settledAt;
     if (state !== null && newestMs <= (toMs(putAwayAt) ?? -Infinity)) return { top, state };
-    newestMs = Math.max(newestMs, unsettledAtMs(top));
+    newestMs = Math.max(newestMs, keptOutAtMs(top));
   }
   return null;
 }

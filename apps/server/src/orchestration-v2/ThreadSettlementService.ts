@@ -220,9 +220,9 @@ function indexBranches(index: ReadonlyArray<ProjectionStore.ActiveShellIndexEntr
         isSnoozed: isAsleep,
         newsAtMs: (entry) => Math.max(indexedResultAtMs(entry), timedWakeAtMs(entry) ?? -Infinity),
       }) !== null;
-    let latestMs: number | null = null;
+    let latestMs = toMillis(thread.treeMovedAt);
     for (let top = parentOf(thread); top !== null; top = parentOf(top)) {
-      latestMs = latestMillis([latestMs, returnedAtMs(top)]);
+      latestMs = latestMillis([latestMs, returnedAtMs(top), toMillis(top.treeMovedAt)]);
     }
     return { isPutAway, returnedAtMs: latestMs };
   };
@@ -230,7 +230,7 @@ function indexBranches(index: ReadonlyArray<ProjectionStore.ActiveShellIndexEntr
 
 export function resolveAutoSettlementAt(input: {
   readonly thread: ProjectionStore.ProjectionSettlementCandidate & {
-    /** When a settled or snoozed branch above it last came back. */
+    /** When a settled or snoozed branch above it last came back, or it was moved. */
     readonly branchReturnedAtMs?: number | null;
   };
   readonly pullRequest: SettlementPullRequest | null;
@@ -373,10 +373,14 @@ export const make = Effect.gen(function* () {
     const projects = new Map(projectShells.map((project) => [project.id, project]));
     // Merge events resweep all candidates because unlinked threads settle through branch lookup.
     const settleable = threads.filter((thread) => isAutoSettlementCandidate(thread, nowMs));
-    const branches = settleable.some((thread) => thread.lineage.parentThreadId !== null)
+    // A root hangs under a thread only once it was moved.
+    const branches = settleable.some(
+      (thread) => thread.lineage.parentThreadId !== null || thread.treeParent !== undefined,
+    )
       ? indexBranches(yield* projections.listActiveShellIndex(), nowMs)
       : null;
-    // Un-settling or waking a branch brings back what it took, so that stays unsettled in it.
+    // Un-settling or waking a branch brings back what it took, so that stays unsettled in it. A move
+    // can also bring a thread back.
     const candidates = settleable.flatMap((thread) => {
       const branch = branches?.(thread.id) ?? null;
       if (branch?.isPutAway) return [];

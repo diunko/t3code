@@ -421,7 +421,7 @@ it.effect("makes a lead and nests a fork without touching anything else on the t
       [nest(fork, true), fork, setAt, true],
       [nest(fork, true), fork, setAt, true],
       [nest(fork, false), fork, setAt, undefined],
-      [lead(rootId), rootId, setAt, undefined],
+      [lead(rootId), rootId, DateTime.add(setAt, { milliseconds: 1 }), undefined],
     ] as const) {
       const { thread: before } = yield* projections.getThreadProjection(threadId);
       const beforeShell = yield* projections.getThreadShell(threadId);
@@ -452,6 +452,11 @@ it.effect("makes a lead and nests a fork without touching anything else on the t
     yield* lead(fork);
     const moved = yield* projections.getThreadShell(fork);
     assert.isTrue(DateTime.isGreaterThan(moved!.leadAt!, setAt));
+
+    yield* TestClock.setTime(DateTime.toEpochMillis(setAt));
+    yield* lead(rootId);
+    const returned = yield* projections.getThreadShell(rootId);
+    assert.isTrue(DateTime.isGreaterThan(returned!.leadAt!, moved!.leadAt!));
 
     for (const rejected of [
       lead(agent),

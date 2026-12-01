@@ -3616,6 +3616,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : null;
 
     const now = yield* DateTime.now;
+    // The latest choice in a family leads, so a clock that went back still stamps it last.
+    const leadAt =
+      command.type === "thread.lead.set"
+        ? (yield* projectionStore
+            .getShellSnapshot({ familyOf: command.threadId })
+            .pipe(mapDispatchError(command))).threads.reduce(
+            (latest, member) =>
+              member.id === command.threadId || member.leadAt == null
+                ? latest
+                : DateTime.max(latest, DateTime.add(member.leadAt, { milliseconds: 1 })),
+            now,
+          )
+        : null;
     if (command.type === "thread.metadata.update" && command.limitRecovery != null) {
       const projection = yield* loadProjectionForCommand(
         command,
@@ -3847,7 +3860,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         // Where a thread sits in the sidebar is not activity, so updatedAt stays.
         case "thread.lead.set":
-          return { ...thread, leadAt: now };
+          return { ...thread, leadAt };
         case "thread.nested.set":
           return { ...thread, nested: command.nested };
         case "thread.mark-unread": {

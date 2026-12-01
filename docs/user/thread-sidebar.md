@@ -185,7 +185,8 @@ To change how a family is arranged, use a thread's menu in the sidebar or its he
   it on the original thread to put that back. While the lead is settled, another thread stands in.
 - **Nest under parent** moves a fork under the thread it was forked from, and **Unnest** moves it back
   under the lead. A nested fork stays in the same section as its parent, so it goes to Settled with it.
-  It shows in the active list when it needs you, failed, or has a result you have not read.
+  It shows in the active list when it needs you, failed, woke from a snooze, or has a result you
+  have not read.
 
 Every device connected to the same server sees these choices. They need a server that supports them.
 

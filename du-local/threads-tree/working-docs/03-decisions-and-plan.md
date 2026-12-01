@@ -6,7 +6,7 @@
 |---|---|
 | 1. Display | Done (`97871cd88c`, look fixes to `25b8b30dcd`) |
 | 2. Agents and Settled | Done and reviewed (`8090edf722`, `6d31ec9504`, `217c55d541`) |
-| 3. Lead and nest | Done, not reviewed yet |
+| 3. Lead and nest | Done and reviewed (`4c675cd70d` and its review fixes) |
 | 4. What agents read, polish | Next |
 
 **Seen working on the real dev data:** the tree in light, Iris and dark; 63 finished delegates; Settled
@@ -61,13 +61,15 @@ Working, the right-click menu, multi-select, keyboard jumps, the desktop app.
     - Nest under parent is also offered when the parent is the lead. The row stays in place; only its
       section rule changes.
     - A new fork starts without lead or nested.
+    - From the review: a woken nested fork also leaves a settled parent's section, and one that goes
+      along with a settled parent shows in Settled even when the shelf's page doesn't reach the parent.
 
 ## Facts found in the code
 
 - **Why `leadAt` on each thread,** and not a lead id on the root: one write on the chosen thread, no
   root to be deleted, archived or not loaded, and the value arrives with the row that needs it. The
-  server stamps it, so devices with wrong clocks agree; the later of two concurrent choices wins. An
-  equal stamp falls back to the id.
+  server stamps it, so devices with wrong clocks agree; the later of two concurrent choices wins. It
+  stamps after the family's others, so a server clock that went back can't lose a choice.
 - **Lead and nest emit `thread.tree-updated`,** which keeps `updatedAt`. Older clients skip the event
   in a thread's stream and ignore the shell fields; an older server skips it when it replays to
   clients and drops the fields when it next writes the thread. Clients offer the actions only where the server advertises

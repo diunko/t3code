@@ -640,7 +640,6 @@ function useSidebarThreads(input: {
           workingShelfEnabled,
           settledAgentCounts: settledAgents.counts,
           settledAgentLimit: SETTLED_AGENTS_PER_PARENT,
-          openThreadKey: routeRowThreadKey,
           expandedParents: expandedAgentParents,
           localLastVisitedAtById: treeLocalVisits,
           now: partition.snoozeNow,

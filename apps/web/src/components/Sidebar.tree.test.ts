@@ -27,7 +27,7 @@ type Spec = {
   readonly environmentId?: EnvironmentId;
   /** Hour of the latest message. */
   readonly at?: number;
-  readonly state?: "input" | "failed" | "running" | "unread";
+  readonly state?: "input" | "failed" | "running" | "unread" | "woke" | "summarizing";
   /** A subagent spawned by its provider; others are delegates. */
   readonly native?: true;
   readonly live?: true;
@@ -68,6 +68,12 @@ function thread(spec: Spec): Thread {
     hasPendingUserInput: spec.state === "input",
     ...(spec.state === "failed" ? { runtime: runtime("failed") } : {}),
     ...(spec.state === "running" ? { runtime: runtime("running") } : {}),
+    ...(spec.state === "woke"
+      ? { snoozedAt: "2025-12-31T00:00:00.000Z", snoozedUntil: at, lastVisitedAt: null }
+      : {}),
+    ...(spec.state === "summarizing"
+      ? { forkCompaction: { status: "running" as const, startedAt: at } }
+      : {}),
     ...(spec.state === "unread"
       ? {
           runtime: runtime("completed"),
@@ -145,7 +151,6 @@ type BuildInput = {
   readonly agentEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly settledAgentCounts?: Readonly<Record<string, number>>;
   readonly expanded?: readonly string[];
-  readonly open?: string;
 };
 
 function build(input: BuildInput) {
@@ -190,7 +195,6 @@ function build(input: BuildInput) {
     ),
     settledAgentLimit: 2,
     expandedParents: new Set((input.expanded ?? []).map((id) => keyFor(id))),
-    openThreadKey: input.open === undefined ? null : keyFor(input.open),
     localLastVisitedAtById: {},
     now: atHour(23),
   });
@@ -643,12 +647,13 @@ describe("buildSidebarTree", () => {
       working: ["p", "  busy", "    resting", "      chat"],
     },
     {
-      name: "shows a nested fork that asks, failed or has news in the active tree",
+      name: "shows a nested fork that asks, failed, has news or woke in the active tree",
       input: {
         active: [
           fork("asking", "busy", 4, { nested: true, state: "input" }),
           fork("failed", "busy", 3, { nested: true, state: "failed" }),
           fork("fresh", "old", 2, { nested: true, state: "unread" }),
+          fork("woke", "old", 1, { nested: true, state: "woke" }),
         ],
         working: [fork("busy", "root", 5)],
         settled: [
@@ -656,7 +661,15 @@ describe("buildSidebarTree", () => {
           fork("old", "root", 1, { override: "settled" }),
         ],
       },
-      active: ["p", "  (busy)", "    asking", "    failed", "    (old)", "      fresh"],
+      active: [
+        "p",
+        "  (busy)",
+        "    asking",
+        "    failed",
+        "    (old)",
+        "      fresh",
+        "      woke",
+      ],
       working: ["p", "  busy"],
       settled: ["p", "  root", "    old"],
     },
@@ -668,12 +681,13 @@ describe("buildSidebarTree", () => {
           fork("kept", "root", 4, { nested: true, override: "active" }),
           fork("deep", "along", 3, { nested: true }),
           fork("plain", "root", 2),
+          fork("summarizing", "root", 1, { nested: true, state: "summarizing" }),
         ],
         working: [fork("busy", "root", 6, { nested: true, live: true })],
         settled: [{ ...root, override: "settled" }],
         members: [child("agent", "along", "subagent")],
       },
-      active: ["p", "  (root)", "    kept", "    plain"],
+      active: ["p", "  (root)", "    kept", "    plain", "    summarizing"],
       working: ["p", "  (root)", "    busy"],
       settled: ["p", "  root", "    along", "      deep", "      agent"],
     },
@@ -687,17 +701,27 @@ describe("buildSidebarTree", () => {
       settled: ["p", "  (root)", "    done"],
     },
     {
-      name: "hides what goes along with a settled parent its shelf does not show, but the open thread",
+      name: "shows what goes along with a settled parent its shelf does not show yet",
       input: {
         settledUnshown: [{ ...root, override: "settled" }],
         active: [
           fork("along", "root", 5, { nested: true }),
-          fork("open", "root", 4, { nested: true }),
           fork("deep", "along", 3, { nested: true }),
         ],
-        open: "open",
+        members: [child("agent", "along", "subagent"), child("root-agent", "root", "subagent")],
       },
-      settled: ["p", "  open"],
+      settled: ["p", "  (root)", "    along", "      deep", "      agent"],
+    },
+    {
+      name: "never hides a nested fork among its parent's older agents",
+      input: {
+        active: [
+          { id: "fork", root: "root", parent: "agent-1", kind: "fork", at: 1, nested: true },
+        ],
+        settled: [{ ...root, override: "settled" }],
+        members: [1, 2, 3, 4].map((hour) => child(`agent-${hour}`, "root", "subagent", hour)),
+      },
+      settled: ["p", "  root", "    agent-4", "    agent-3", "    agent-1", "      fork", "    +1"],
     },
     {
       name: "keeps a nested fork in its own section under a snoozed parent or a finished agent",
@@ -740,6 +764,100 @@ describe("buildSidebarTree", () => {
       working: outline(tree.working),
       settled: outline(tree.settled),
     }).toEqual({ active, working, settled });
+  });
+});
+
+describe("buildSidebarTree keeps every thread", () => {
+  type Place = "active" | "working" | "settled" | "settledUnshown" | "pinned" | "snoozed";
+  type Own = { readonly place: Place; readonly rest: Partial<Spec> };
+  const owns: Readonly<Record<string, Own>> = {
+    idle: { place: "active", rest: {} },
+    unread: { place: "active", rest: { state: "unread" } },
+    asks: { place: "active", rest: { state: "input" } },
+    failed: { place: "active", rest: { state: "failed" } },
+    woke: { place: "active", rest: { state: "woke" } },
+    summarizing: { place: "active", rest: { state: "summarizing" } },
+    kept: { place: "active", rest: { override: "active" } },
+    working: { place: "working", rest: { state: "running", live: true } },
+    settled: { place: "settled", rest: { override: "settled" } },
+    pinned: { place: "pinned", rest: { overrides: { pinnedAt: atHour(1) } } },
+    snoozed: { place: "snoozed", rest: {} },
+  };
+  const parents: Readonly<Record<string, Own>> = {
+    ...owns,
+    "settled beyond the shelf": { place: "settledUnshown", rest: { override: "settled" } },
+  };
+  const chain: Spec = { id: "chain", root: "root", parent: "parent", kind: "fork", nested: true };
+
+  it.each(
+    Object.keys(owns).flatMap((own) =>
+      [...Object.keys(parents), "archived", "gone"].map((parent) => ({ own, parent })),
+    ),
+  )("$own thread, $parent parent", ({ own, parent }) => {
+    for (const between of ["none", "delegate", "native", "side-chat", "fork"] as const) {
+      for (const nested of [true, undefined]) {
+        for (const lead of ["none", "thread", "parent"]) {
+          const input: Partial<Record<Place | "members" | "elsewhere", Spec[]>> = {};
+          const add = (place: Place | "members" | "elsewhere", spec: Spec) =>
+            (input[place] ??= []).push(spec);
+          const parentSpec: Spec = {
+            id: "parent",
+            root: "root",
+            parent: "root",
+            kind: "fork",
+            ...parents[parent]?.rest,
+            ...(nested && { nested }),
+            ...(lead === "parent" && { lead: 2 }),
+          };
+          add("active", { id: "root" });
+          if (parent === "archived") {
+            add("elsewhere", { ...parentSpec, overrides: { archivedAt: atHour(1) } });
+          } else if (parent !== "gone") add(parents[parent]!.place, parentSpec);
+          if (between === "fork") add("active", chain);
+          else if (between !== "none") {
+            add("members", {
+              id: "between",
+              root: "root",
+              parent: "parent",
+              kind: between === "side-chat" ? between : "subagent",
+              ...(between === "native" && { native: true }),
+            });
+          }
+          add(owns[own]!.place, {
+            id: "thread",
+            root: "root",
+            parent: between === "none" ? "parent" : between === "fork" ? "chain" : "between",
+            kind: "fork",
+            at: 1,
+            ...owns[own]!.rest,
+            ...(nested && { nested }),
+            ...(lead === "thread" && { lead: 2 }),
+          });
+          const tree = build(input);
+          const shown = (["active", "working", "settled"] as const).flatMap((section) =>
+            tree[section].flatMap(({ rows }) =>
+              rows.flatMap((row) =>
+                row.type === "thread" && !row.isContext ? [row.thread.id] : [],
+              ),
+            ),
+          );
+          const expected = [
+            "root",
+            ...(["pinned", "snoozed"].includes(own) ? [] : ["thread"]),
+            ...(between === "fork" ? ["chain"] : []),
+            ...(["pinned", "snoozed", "settled beyond the shelf", "archived", "gone"].includes(
+              parent,
+            )
+              ? []
+              : ["parent"]),
+          ];
+          expect(
+            shown.filter((id) => id !== "between").toSorted(),
+            `${between}, ${nested ? "nested" : "plain"}, lead: ${lead}`,
+          ).toEqual(expected.toSorted());
+        }
+      }
+    }
   });
 });
 

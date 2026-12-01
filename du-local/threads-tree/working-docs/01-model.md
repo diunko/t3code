@@ -74,8 +74,8 @@ A running or needs-you agent of a settled parent still shows in Working or the a
 | When | Where |
 |---|---|
 | Itself pinned, snoozed or settled | There, as any thread. Settled shows its parent as context |
-| It asks, failed, or has a fresh result | Active tree, under its parent |
-| Its parent is settled, and it works | Working, under its parent |
+| It asks, failed, woke, or has a fresh result | Active tree, under its parent |
+| Its parent is settled, and it works | Its own section, under its parent: Working, or the active tree |
 | Its parent is settled, and the user kept it open | Active tree, under its parent |
 | Its parent is settled | Settled, with it. A display rule: nothing is written, and it isn't counted |
 | Its parent is snoozed, or a finished agent | Its own section, under its parent as context |
@@ -84,8 +84,8 @@ A running or needs-you agent of a settled parent still shows in Working or the a
 - Its agents and side chats go with it, as with any parent.
 - **Its parent is missing** (deleted, archived, hidden, not loaded) or its lineage loops: an ordinary
   fork, under the lead.
-- A nested fork that goes along with a settled parent shows while its shelf shows the parent, and
-  always while it's the open thread.
+- A nested fork always has a row: in Settled, also under a parent its shelf doesn't show yet (as
+  context), and never behind "N more", nor the agent it is nested under.
 
 ## Ordering
 

@@ -46,9 +46,8 @@ import {
   pinThread,
   reorderPinnedThread,
   reorderActiveThread,
-  makeThreadLead,
   setThreadAutoSettle,
-  setThreadNested,
+  setThreadTreeParent,
   settleThread,
   snoozeThread,
   startThreadTurn,
@@ -71,6 +70,8 @@ export type LoadEarlierThreadHistoryInput = {
   readonly throughEntryId?: string;
   readonly workAnchorId?: string;
 };
+
+const NOT_SNOOZED = { snoozedUntil: null, snoozedAt: null, snoozedBranch: false } as const;
 
 export function createThreadEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | SecureRandom.SecureRandom | R, E>,
@@ -207,15 +208,9 @@ export function createThreadEnvironmentAtoms<R, E>(
       scheduler,
       concurrency,
     }),
-    makeLead: createEnvironmentCommand(runtime, {
-      label: "environment-data:commands:thread:make-lead",
-      execute: makeThreadLead,
-      scheduler,
-      concurrency,
-    }),
-    setNested: createEnvironmentCommand(runtime, {
-      label: "environment-data:commands:thread:set-nested",
-      execute: setThreadNested,
+    setTreeParent: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-tree-parent",
+      execute: setThreadTreeParent,
       scheduler,
       concurrency,
     }),
@@ -409,7 +404,7 @@ export function createThreadEnvironmentAtoms<R, E>(
   return {
     ...commands,
     snapshotAtom: optimistic.snapshotAtom,
-    settle: optimistic.wrap(commands.settle, (thread, _input, now, accepted) =>
+    settle: optimistic.wrap(commands.settle, (thread, input, now, accepted) =>
       !accepted &&
       (thread.pendingRuntimeRequest !== null ||
         ["preparing", "queued", "starting", "running", "waiting"].includes(thread.status))
@@ -419,18 +414,21 @@ export function createThreadEnvironmentAtoms<R, E>(
             pendingRuntimeRequest: null,
             settledOverride: "settled",
             settledAt: thread.settledOverride === "settled" ? (thread.settledAt ?? now) : now,
+            settledBranch:
+              input.withBranch === true ||
+              (thread.settledOverride === "settled" && thread.settledBranch === true),
             unsettledAt: null,
             activeOrderKey: null,
             pinnedAt: null,
             pinOrderKey: null,
-            snoozedAt: null,
-            snoozedUntil: null,
+            ...NOT_SNOOZED,
           },
     ),
     unsettle: optimistic.wrap(commands.unsettle, (thread, input, now) => ({
       ...thread,
       settledOverride: input.reason === "user" ? "active" : null,
       settledAt: null,
+      settledBranch: false,
       unsettledAt: thread.settledOverride === "active" ? (thread.unsettledAt ?? null) : now,
     })),
     snooze: optimistic.wrap(commands.snooze, (thread, input, now, accepted) =>
@@ -443,25 +441,18 @@ export function createThreadEnvironmentAtoms<R, E>(
         : {
             ...thread,
             snoozedUntil: DateTime.makeUnsafe(input.snoozedUntil),
+            snoozedBranch: input.withBranch === true,
             snoozedAt: now,
           },
     ),
-    unsnooze: optimistic.wrap(commands.unsnooze, (thread) => ({
-      ...thread,
-      snoozedUntil: null,
-      snoozedAt: null,
-    })),
+    unsnooze: optimistic.wrap(commands.unsnooze, (thread) => ({ ...thread, ...NOT_SNOOZED })),
     setAutoSettle: optimistic.wrap(commands.setAutoSettle, (thread, input, now) => ({
       ...thread,
       autoSettleDisabledAt: input.enabled ? null : (thread.autoSettleDisabledAt ?? now),
     })),
-    makeLead: optimistic.wrap(commands.makeLead, (thread, _input, now) => ({
+    setTreeParent: optimistic.wrap(commands.setTreeParent, (thread, input) => ({
       ...thread,
-      leadAt: now,
-    })),
-    setNested: optimistic.wrap(commands.setNested, (thread, input) => ({
-      ...thread,
-      nested: input.nested,
+      treeParent: input.treeParent,
     })),
     pin: optimistic.wrap(commands.pin, (thread, input, now) => ({
       ...thread,
@@ -471,11 +462,11 @@ export function createThreadEnvironmentAtoms<R, E>(
         ? {
             settledOverride: "active" as const,
             settledAt: null,
+            settledBranch: false,
             unsettledAt: now,
           }
         : {}),
-      snoozedUntil: null,
-      snoozedAt: null,
+      ...NOT_SNOOZED,
     })),
     unpin: optimistic.wrap(commands.unpin, (thread) => ({
       ...thread,

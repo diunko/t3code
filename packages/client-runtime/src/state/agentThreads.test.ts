@@ -39,7 +39,10 @@ const row = (
   options: {
     readonly parent?: string;
     readonly live?: true;
+    readonly kind?: "fork";
     readonly override?: "settled" | "active";
+    readonly treeParent?: string;
+    readonly branch?: true;
     readonly createdAt?: number;
     readonly title?: string;
   } = {},
@@ -50,7 +53,7 @@ const row = (
     creationSource: options.parent === undefined ? "web" : "mcp",
     lineage: {
       parentThreadId: options.parent === undefined ? null : ThreadId.make(options.parent),
-      relationshipToParent: options.parent === undefined ? null : "subagent",
+      relationshipToParent: options.parent === undefined ? null : (options.kind ?? "subagent"),
       rootThreadId: ThreadId.make(options.parent ?? id),
     },
     status: options.live ? "running" : "completed",
@@ -58,6 +61,8 @@ const row = (
     pendingRuntimeRequest: null,
     pendingBackgroundTasks: [],
     settledOverride: options.override ?? null,
+    settledBranch: options.branch,
+    treeParent: options.treeParent,
     createdAt: DateTime.makeUnsafe(options.createdAt ?? 1),
   }) as unknown as OrchestrationV2ThreadShell;
 
@@ -101,6 +106,32 @@ describe("staleAgentThreadReads", () => {
       next: [row("root", { createdAt: 5, override: "settled" }), base[1]!],
       open: true,
       settled: true,
+    },
+    {
+      name: "a settled thread's branch goes along or comes back",
+      before: [[row("root", { createdAt: 5, override: "settled" })]],
+      next: [row("root", { createdAt: 5, override: "settled", branch: true })],
+      open: true,
+      settled: true,
+    },
+    {
+      name: "a fork is outdented or indented",
+      before: [[row("fork", { createdAt: 5 })]],
+      next: [row("fork", { createdAt: 5, treeParent: "top-level" })],
+      open: true,
+      settled: true,
+    },
+    {
+      name: "a thread the shell left out is forked",
+      next: [...base, row("new", { parent: "old", kind: "fork", createdAt: 9 })],
+      open: true,
+      settled: true,
+    },
+    {
+      name: "a held thread is forked",
+      next: [...base, row("new", { parent: "root", kind: "fork", createdAt: 9 })],
+      open: false,
+      settled: false,
     },
     {
       name: "a thread the shell had left out arrives",
@@ -258,7 +289,7 @@ describe("createAgentThreadAtoms", () => {
       yield* harness.untilUnlisted(["a", "b", "c"]);
       expect(harness.listed()).toEqual(["root"]);
 
-      // A shell row replaces its copy, and a removal after the read drops one, with no new read.
+      // A shell row replaces its copy, and a removal after the read drops one at once.
       setShell(1, [row("root"), row("a", { parent: "root", createdAt: 9, live: true })]);
       setShell(
         1,

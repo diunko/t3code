@@ -257,15 +257,41 @@ describe("interrupt turn", () => {
 
 describe("remote thread lifecycle commands", () => {
   const actions = [
-    ["settle", {}, { settledOverride: "settled", pinnedAt: null, snoozedUntil: null }],
-    ["unsettle", { reason: "user" }, { settledOverride: "active", settledAt: null }],
-    ["snooze", { snoozedUntil: "2099-01-01T00:00:00.000Z" }, { snoozedUntil: FUTURE }],
-    ["unsnooze", { reason: "user" }, { snoozedUntil: null, snoozedAt: null }],
-    ["pin", { orderKey: "a" }, { pinnedAt: expect.any(Object), pinOrderKey: "a" }],
+    [
+      "settle",
+      { withBranch: true },
+      {
+        settledOverride: "settled",
+        settledBranch: true,
+        pinnedAt: null,
+        snoozedUntil: null,
+        snoozedBranch: false,
+      },
+    ],
+    [
+      "unsettle",
+      { reason: "user" },
+      { settledOverride: "active", settledAt: null, settledBranch: false },
+    ],
+    [
+      "snooze",
+      { snoozedUntil: "2099-01-01T00:00:00.000Z", withBranch: true },
+      { snoozedUntil: FUTURE, snoozedBranch: true },
+    ],
+    ["unsnooze", { reason: "user" }, { snoozedUntil: null, snoozedAt: null, snoozedBranch: false }],
+    [
+      "pin",
+      { orderKey: "a" },
+      {
+        pinnedAt: expect.any(Object),
+        pinOrderKey: "a",
+        settledBranch: false,
+        snoozedBranch: false,
+      },
+    ],
     ["unpin", {}, { pinnedAt: null, pinOrderKey: null }],
     ["setAutoSettle", { enabled: false }, { autoSettleDisabledAt: expect.any(Object) }],
-    ["makeLead", {}, { leadAt: expect.any(Object) }],
-    ["setNested", { nested: true }, { nested: true }],
+    ["setTreeParent", { treeParent: "top-level" }, { treeParent: "top-level" }],
     ["reorderPin", { orderKey: "b" }, { pinOrderKey: "b" }],
     ["reorderActive", { orderKey: "b" }, { activeOrderKey: "b" }],
   ] as const;
@@ -282,10 +308,10 @@ describe("remote thread lifecycle commands", () => {
             {
               ...SNAPSHOT.threads[0]!,
               ...(action === "unsettle" || action === "pin"
-                ? { settledOverride: "settled" as const, settledAt: NOW }
+                ? { settledOverride: "settled" as const, settledAt: NOW, settledBranch: true }
                 : {}),
               ...(action === "unsnooze" || action === "settle" || action === "pin"
-                ? { snoozedUntil: FUTURE, snoozedAt: NOW }
+                ? { snoozedUntil: FUTURE, snoozedAt: NOW, snoozedBranch: true }
                 : {}),
               ...(action === "unpin" || action === "settle"
                 ? { pinnedAt: NOW, pinOrderKey: "a" }
@@ -301,7 +327,7 @@ describe("remote thread lifecycle commands", () => {
             commandId: CommandId.make(action),
             reason: "user",
             enabled: false,
-            nested: false,
+            treeParent: null,
             orderKey: "a",
             snoozedUntil: "2099-01-01T00:00:00.000Z",
             ...input,

@@ -33,6 +33,10 @@ interface RowOptions {
   readonly native?: true;
   readonly live?: true;
   readonly override?: "settled" | "active";
+  /** Settled with what hangs under it. */
+  readonly branch?: true;
+  readonly moved?: string;
+  readonly failed?: true;
   /** Days since a settled thread settled. */
   readonly daysAgo?: number;
 }
@@ -49,14 +53,16 @@ function row(id: string, options: RowOptions = {}): Row {
       rootThreadId: ThreadId.make(kind === undefined ? id : "root"),
       ...(kind === "side-chat" ? { sideChat: true } : {}),
     },
-    status: options.live ? "running" : "completed",
+    status: options.live ? "running" : options.failed ? "failed" : "completed",
     activityRunStatus: options.live ? "running" : null,
     pendingRuntimeRequest: null,
     pendingBackgroundTasks: [],
     archivedAt: null,
-    settledOverride: options.override ?? null,
+    settledOverride: options.branch ? "settled" : (options.override ?? null),
+    settledBranch: options.branch,
+    treeParent: options.moved,
     settledAt:
-      options.override === "settled"
+      options.branch || options.override === "settled"
         ? DateTime.makeUnsafe((1000 - (options.daysAgo ?? 0)) * DAY)
         : null,
   } as unknown as Row;
@@ -68,6 +74,7 @@ const indexOf = (rows: ReadonlyArray<Row>) =>
     settledAt: thread.settledAt,
     pinnedAt: null,
     snoozedUntil: null,
+    failed: thread.status === "failed",
     mayBeLive: isLiveSubagentShell(thread),
   }));
 
@@ -100,34 +107,49 @@ describe("selectOpenAgentThreads", () => {
       ancestors: ["native"],
     },
     {
-      name: "leaves out what settles with a parent, but not what was kept open under it",
+      name: "takes the agents of a thread settled by itself, with that thread",
+      rows: [row("root", { override: "settled" }), row("delegate", { parent: "root" })],
+      agents: ["delegate"],
+      ancestors: ["root"],
+    },
+    {
+      name: "leaves out what a settled branch takes, but not what was kept open or failed in it",
       rows: [
-        row("root", { override: "settled" }),
+        row("root", { branch: true }),
         row("delegate", { parent: "root" }),
         row("nested", { parent: "delegate" }),
         row("kept", { parent: "delegate", override: "active" }),
         row("under-kept", { parent: "kept" }),
+        row("failed", { parent: "root", native: true, failed: true }),
       ],
-      agents: ["kept", "under-kept"],
+      agents: ["kept", "under-kept", "failed"],
       ancestors: ["delegate", "root"],
     },
     {
-      name: "settles a side chat's agents with the side chat, or with its parent",
+      name: "leaves out the agents of a settled branch's side chats and forks, unless outdented",
       rows: [
-        row("root", { override: "settled" }),
+        row("root", { branch: true }),
         row("chat", { parent: "root", kind: "side-chat" }),
-        row("agent", { parent: "chat" }),
+        row("of-chat", { parent: "chat" }),
+        row("fork", { parent: "root", kind: "fork" }),
+        row("of-fork", { parent: "fork" }),
+        row("moved", { parent: "fork", kind: "fork", moved: "top-level" }),
+        row("of-moved", { parent: "moved" }),
       ],
-      agents: [],
+      agents: ["of-moved"],
+      ancestors: ["root"],
     },
     {
-      name: "does not settle a fork's agents with the thread it forked from",
+      name: "brings the settled ancestors of unsettled threads, agents or not",
       rows: [
         row("root", { override: "settled" }),
-        row("fork", { parent: "root", kind: "fork" }),
-        row("agent", { parent: "fork" }),
+        row("fork", { parent: "root", kind: "fork", override: "settled" }),
+        row("open", { parent: "fork", kind: "fork" }),
+        row("lost", { parent: "gone", kind: "fork" }),
+        row("other", { override: "settled" }),
       ],
-      agents: ["agent"],
+      agents: [],
+      ancestors: ["fork", "root"],
     },
     {
       name: "survives a cycle and leaves out agents with nothing left to hang on",
@@ -158,22 +180,30 @@ describe("selectSettledAgentThreads", () => {
     row("shown-child", { parent: "native-3", native: true }),
     row("open", { parent: "active" }),
     row("under-open", { parent: "open", native: true }),
-    row("named", { override: "settled" }),
+    row("named", { branch: true }),
     row("under-named", { parent: "named" }),
-    row("other", { override: "settled" }),
+    row("named-fork", { parent: "named", kind: "fork" }),
+    row("under-named-fork", { parent: "named-fork", native: true }),
+    row("other", { branch: true }),
     row("under-other", { parent: "other" }),
+    row("other-fork", { parent: "other", kind: "fork" }),
+    row("under-other-fork", { parent: "other-fork", native: true }),
+    row("above", { override: "settled" }),
+    row("named-too", { parent: "above", kind: "fork", override: "settled" }),
   ];
 
   it("takes each parent's newest under unsettled and named threads, and counts them all", () => {
     const selection = selectSettledAgentThreads(indexOf(rows), {
-      threadIds: [ThreadId.make("named")],
+      threadIds: [ThreadId.make("named"), ThreadId.make("named-too")],
       perParent: 2,
     });
+    expect(selection.ancestorIds).toEqual(["above"]);
     expect(selection.agentIds.toSorted()).toEqual([
       "native-2",
       "native-3",
       "shown-child",
       "under-named",
+      "under-named-fork",
       "under-open",
     ]);
     expect(Object.fromEntries(selection.settledCounts)).toEqual({
@@ -181,6 +211,7 @@ describe("selectSettledAgentThreads", () => {
       "native-3": 1,
       open: 1,
       named: 1,
+      "named-fork": 1,
     });
   });
 
@@ -284,7 +315,7 @@ const newest = Array.from({ length: 25 }, (_, index) =>
 );
 const before = [
   ...newest,
-  row("old", { override: "settled", daysAgo: 90 }),
+  row("old", { branch: true, daysAgo: 90 }),
   row("old-agent", { parent: "old" }),
   row("root"),
   row("delegate", { parent: "root" }),
@@ -292,8 +323,10 @@ const before = [
   row("busy-native", { parent: "root", native: true, live: true }),
   row("native", { parent: "root", native: true }),
   row("settled", { parent: "root", override: "settled" }),
-  row("done", { override: "settled", daysAgo: 0 }),
+  row("done", { branch: true, daysAgo: 0 }),
   row("done-agent", { parent: "done" }),
+  row("done-fork", { parent: "done", kind: "fork" }),
+  row("fork-agent", { parent: "done-fork" }),
 ];
 
 describe("a connected client's open agents", () => {
@@ -357,22 +390,37 @@ describe("a connected client's open agents", () => {
       open: [],
     },
     {
-      name: "a parent settles, writing nothing to its agents",
+      name: "a branch settles, writing nothing to its agents",
       event: "thread.settled",
       id: "root",
-      after: row("root", { override: "settled" }),
+      after: row("root", { branch: true }),
       open: [],
     },
     {
-      name: "a parent is un-settled",
+      name: "a thread settles by itself",
+      event: "thread.settled",
+      id: "root",
+      after: row("root", { override: "settled" }),
+      open: ["delegate"],
+    },
+    {
+      name: "a branch is un-settled",
       event: "thread.unsettled",
       id: "done",
       after: row("done", { override: "active" }),
       rereads: true,
-      open: ["delegate", "done-agent"],
+      open: ["delegate", "done-agent", "fork-agent"],
     },
     {
-      name: "a parent older than the shell's cut is un-settled",
+      name: "a fork is outdented from a settled branch",
+      event: "thread.tree-updated",
+      id: "done-fork",
+      after: row("done-fork", { parent: "done", kind: "fork", moved: "top-level" }),
+      rereads: true,
+      open: ["delegate", "fork-agent"],
+    },
+    {
+      name: "a branch older than the shell's cut is un-settled",
       event: "thread.unsettled",
       id: "old",
       after: row("old", { override: "active" }),

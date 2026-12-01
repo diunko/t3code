@@ -16,9 +16,8 @@ export type ThreadActionMenuId =
   | "auto-settle"
   | "auto-settle:enabled"
   | "auto-settle:disabled"
-  | "make-lead"
-  | "nest"
-  | "unnest"
+  | "outdent"
+  | "indent"
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
@@ -98,7 +97,7 @@ export interface ThreadActionMenuState {
   readonly snoozePresets: ReadonlyArray<SnoozePreset>;
   /** Guest links need their own grant, so the caller checks it instead of `canOperate`. */
   readonly canShareWithGuest?: boolean;
-  /** Threads tree: what the user can change about this thread's place in its family. */
+  /** Threads tree: where this thread can move. */
   readonly treeActions?: SidebarTreeActions | null;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
@@ -173,15 +172,12 @@ export function buildThreadActionMenuItems(
               },
         ]
       : []),
-    ...(state.treeActions?.makeLead
-      ? [{ id: "make-lead" as const, label: "Make lead", icon: "arrow-up-left" }]
-      : []),
-    ...(state.treeActions?.nest
-      ? [{ id: "nest" as const, label: "Nest under parent", icon: "corner-down-right" }]
-      : []),
-    ...(state.treeActions?.unnest
-      ? [{ id: "unnest" as const, label: "Unnest", icon: "corner-left-up" }]
-      : []),
+    ...(state.treeActions?.outdent === undefined
+      ? []
+      : [{ id: "outdent" as const, label: "Outdent", icon: "arrow-left" }]),
+    ...(state.treeActions?.indent === undefined
+      ? []
+      : [{ id: "indent" as const, label: "Indent", icon: "arrow-right" }]),
     { id: "rename", label: "Rename thread", icon: "pencil", separatorBefore: true },
     ...(state.supports.titleRegeneration
       ? [

@@ -10,7 +10,8 @@ Top to bottom: pinned rows, the active tree, Working, Snoozed, Settled. Active, 
 
 - **Projects** are ordered by their most urgent thread, then recency. "No project" comes last.
 - **Siblings** are ordered by their branch's most urgent thread, then recency. An outdented bullet
-  comes right after the bullet it was outdented from; several keep sibling order among themselves.
+  comes right after the bullet it was outdented from; several keep sibling order among themselves, and
+  an urgent one raises the bullet it came from along with it.
 - **No collapsing,** except the Working, Snoozed and Settled shelves and "N more" in Settled.
 
 ## Position
@@ -18,10 +19,12 @@ Top to bottom: pinned rows, the active tree, Working, Snoozed, Settled. Active, 
 - **Tree parent:** the thread's lineage parent, unless the user moved it. A moved thread stores one of
   its lineage ancestors, or "top level". So positions can't form a cycle.
 - **Outdent** sets it to the current tree parent's own tree parent, or top level. **Indent** moves it one
-  level back along the lineage, at most to its real parent.
+  level back along its real parent's own path, at most to that parent; straight there when the parent
+  has moved elsewhere since.
 - **The branch moves along,** since children hang off the bullet.
 - **If the tree parent is deleted, archived or not known,** the nearest existing lineage ancestor of it is
-  used, otherwise top level. The stored choice isn't changed.
+  used, otherwise top level. Past one this side doesn't hold, that is the lineage's root. The stored
+  choice isn't changed.
 - **Offered on forks.** Not on roots, subagents, delegates or side chats.
 
 ## Sections
@@ -34,13 +37,19 @@ Top to bottom: pinned rows, the active tree, Working, Snoozed, Settled. Active, 
 | Any agent, working | Working (active when the Working section is off) |
 | Any agent that asks or failed | Active |
 | Side chat | Active, or Working while it works |
-| Anything in a settled branch | Settled |
+| Anything in a settled branch | Settled, once the shelf shows the branch's top |
 | Anything in a snoozed branch | Hidden until the branch wakes, then back |
 | Anything the user un-settled ("Keep open") | Active, even in a settled branch |
-| Archived | Hidden |
+| Archived | Hidden. Its finished agents and side chats too, when no ancestor of theirs is left |
 
-**Rule 6 wins over the branch:** a thread that is working, asks, failed, woke, or has a result newer than
-the branch's settle or snooze keeps its own section.
+- **Rule 6 wins over the branch:** a thread that is working, asks, failed, woke, or has a result newer
+  than the branch's settle or snooze keeps its own section. So does a fork or side chat created since.
+  An agent's result doesn't count: it goes to its parent.
+- **Its own pin, snooze or settle wins too.**
+- **The nearest branch decides.** A thread the user un-settled keeps its own branch out of a settled
+  branch above it; a snoozed branch above still hides both.
+- **Until an ancestor is known** (the first moment after connecting, or a failed read) its branch isn't
+  either, so the thread shows in its own section.
 
 ## Ghosts
 
@@ -53,11 +62,11 @@ the branch's settle or snooze keeps its own section.
 
 ## Settle and snooze
 
-- **In the tree, Settle and Snooze on a thread with children store that they took the branch.** One
-  yes/no field each. Nothing is written to the children.
+- **In the tree, Settle and Snooze store that they took the branch,** children or not: from a row, a menu,
+  the header, the palette or a shortcut. One yes/no field each. Nothing is written to the children.
 - **Un-settle and un-snooze clear it.** Threads settled on their own stay settled.
 - **Auto-settle, earlier settles, and settles from elsewhere** (default sidebar, mobile, agents) don't set
-  it, so children stay under the ghost.
+  it, so children stay under the ghost. Settling a settled branch again from there leaves it as it is.
 - **Agents follow the same rule as forks:** only a branch settle takes them along.
 - A branch settle leaves running members running; the existing guard still refuses to settle a thread
   that is itself running.
@@ -90,8 +99,8 @@ As built and approved; the mocks are in [`../mocks/`](../mocks/).
 
 ## Data
 
-- **Agents** come from `orchestration.getAgentThreads`, only while the tree is on; settled ones only while
-  Settled is open. The normal thread feed, other sidebars, mobile, notifications and counts are unaffected.
+- **Agents, and settled ancestors the shell leaves out,** come from `orchestration.getAgentThreads`, only
+  while the tree is on; settled agents only while Settled is open. The normal thread feed, other sidebars, mobile, notifications and counts are unaffected.
 - **Moving, or settling a branch, never changes** recency, unread state, lineage or any child.
 - **Agents can read** lineage root, fork point, tree parent and side chats; they can't move bullets.
 

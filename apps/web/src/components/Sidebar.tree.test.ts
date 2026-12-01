@@ -1,4 +1,10 @@
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  type ThreadTreeParent,
+} from "@t3tools/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { describe, expect, it } from "vite-plus/test";
@@ -7,11 +13,14 @@ import { makeThreadFixture } from "../test-fixtures";
 import type { Thread } from "../types";
 import {
   buildSidebarTree,
+  type SidebarTreeActions,
   type SidebarTreePlace,
+  type SidebarTreeProject,
   isSidebarTreeMarkProminent,
   resolveSidebarTreeActions,
   resolveSidebarTreeMark,
   resolveSidebarTreeRowKey,
+  sidebarTreeContextId,
 } from "./Sidebar.tree";
 
 const local = EnvironmentId.make("local");
@@ -27,14 +36,18 @@ type Spec = {
   readonly environmentId?: EnvironmentId;
   /** Hour of the latest message. */
   readonly at?: number;
-  readonly state?: "input" | "failed" | "running" | "unread" | "woke" | "summarizing";
+  readonly state?: "input" | "failed" | "running" | "unread" | "woke" | "snoozed" | "summarizing";
   /** A subagent spawned by its provider; others are delegates. */
   readonly native?: true;
   readonly live?: true;
   readonly override?: "settled" | "active";
-  /** Hour the user made it lead. */
-  readonly lead?: number;
-  readonly nested?: true;
+  /** Its settle or snooze took the branch. */
+  readonly branch?: true;
+  /** Hour of a branch settle; the other way around, when it was snoozed. */
+  readonly since?: number;
+  /** Hour it was created; before the others' settle or snooze when left out. */
+  readonly created?: number;
+  readonly moved?: string;
   readonly overrides?: Partial<Thread>;
 };
 
@@ -53,6 +66,7 @@ const atHour = (hour: number) => `2026-01-01T${String(hour).padStart(2, "0")}:00
 
 function thread(spec: Spec): Thread {
   const at = atHour(spec.at ?? 0);
+  const since = atHour(spec.since ?? 10);
   const shell = makeThreadFixture({
     id: ThreadId.make(spec.id),
     environmentId: spec.environmentId ?? local,
@@ -70,6 +84,9 @@ function thread(spec: Spec): Thread {
     ...(spec.state === "running" ? { runtime: runtime("running") } : {}),
     ...(spec.state === "woke"
       ? { snoozedAt: "2025-12-31T00:00:00.000Z", snoozedUntil: at, lastVisitedAt: null }
+      : {}),
+    ...(spec.state === "snoozed"
+      ? { snoozedAt: since, snoozedUntil: "2026-01-02T00:00:00.000Z" }
       : {}),
     ...(spec.state === "summarizing"
       ? { forkCompaction: { status: "running" as const, startedAt: at } }
@@ -89,12 +106,17 @@ function thread(spec: Spec): Thread {
         }
       : {}),
     settledOverride: spec.override ?? null,
-    leadAt: spec.lead === undefined ? null : atHour(spec.lead),
-    nested: spec.nested ?? false,
+    treeParent: (spec.moved as ThreadTreeParent | undefined) ?? null,
+    ...(spec.branch && spec.override === "settled"
+      ? { settledAt: since, settledBranch: true }
+      : spec.branch
+        ? { snoozedBranch: true }
+        : {}),
     ...spec.overrides,
   });
   return {
     ...shell,
+    createdAt: spec.created === undefined ? "2025-12-01T00:00:00.000Z" : atHour(spec.created),
     source: {
       ...shell.source,
       creationSource: spec.native ? "provider" : spec.kind === "subagent" ? "mcp" : "web",
@@ -123,7 +145,9 @@ const groups = [
 ];
 
 /** Renders a section as its project names and indented thread ids; context is in parentheses. */
-function outline(projects: ReturnType<typeof build>["active"]): string[] {
+function outline(
+  projects: ReadonlyArray<SidebarTreeProject<(typeof groups)[number], Thread>>,
+): string[] {
   return projects.flatMap(({ group, rows }) => [
     group?.projectKey ?? "unknown",
     ...rows.map((row) => {
@@ -151,6 +175,7 @@ type BuildInput = {
   readonly agentEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly settledAgentCounts?: Readonly<Record<string, number>>;
   readonly expanded?: readonly string[];
+  readonly open?: string;
 };
 
 function build(input: BuildInput) {
@@ -173,9 +198,10 @@ function build(input: BuildInput) {
     for (const { environmentId, id } of threads) places.set(keyFor(id, environmentId), place);
   }
   return buildSidebarTree({
-    sections: { active, working, settled },
     places,
-    members,
+    shownSettled: new Set(settled.map(({ environmentId, id }) => keyFor(id, environmentId))),
+    openThreadKey: input.open === undefined ? null : keyFor(input.open),
+    scopedProjectKeys: null,
     threads: [
       ...active,
       ...working,
@@ -217,6 +243,8 @@ describe("buildSidebarTree", () => {
     at = 0,
     rest: Partial<Spec> = {},
   ): Spec => ({ id, root: "root", parent, kind, at, ...rest });
+  const settledBranch = { override: "settled", branch: true } as const;
+  const snoozedBranch = { state: "snoozed", branch: true } as const;
 
   it.each<{
     readonly name: string;
@@ -226,160 +254,300 @@ describe("buildSidebarTree", () => {
     readonly settled?: readonly string[];
   }>([
     {
-      name: "puts every fork one step under the lead, newest first, however deep its history",
-      input: { active: [fork("deep", "older", 3), fork("older", "root", 2), root] },
-      active: ["p", "  root", "    deep", "    older"],
-    },
-    {
-      name: "puts subagents and side chats one step under their own parent, up to three steps",
+      name: "hangs every thread under the one it came from, at its own depth",
       input: {
-        active: [root, fork("fork", "root", 5)],
+        active: [
+          root,
+          fork("a", "root", 5),
+          fork("b", "a", 4),
+          fork("c", "b", 3),
+          fork("d", "c", 2),
+        ],
         members: [
-          child("s1", "fork", "subagent"),
-          child("s2", "s1", "subagent"),
-          child("s3", "s2", "subagent"),
-          child("chat", "root", "side-chat", 9),
+          child("agent", "d", "subagent"),
+          child("nested", "agent", "subagent"),
+          child("chat", "root", "side-chat"),
         ],
       },
-      active: ["p", "  root", "    chat", "    fork", "      s1", "        s2", "        s3"],
+      active: [
+        "p",
+        "  root",
+        "    a",
+        "      b",
+        "        c",
+        "          d",
+        "            agent",
+        "              nested",
+        "    chat",
+      ],
     },
     {
-      name: "splits a family across sections and takes side chats to their parent's section",
+      name: "moves an outdented thread and its branch one or more levels left, after what it came out of",
       input: {
-        active: [root],
-        working: [fork("busy", "root", 2)],
-        members: [child("chat", "root", "side-chat"), child("aside", "busy", "side-chat")],
-      },
-      active: ["p", "  root", "    chat"],
-      working: ["p", "  busy", "    aside"],
-    },
-    {
-      name: "shows the most recent member as lead while the root is elsewhere",
-      input: {
-        active: [fork("a", "root", 2), fork("b", "a", 4), fork("c", "root", 3)],
-        elsewhere: [{ ...root, overrides: { settledOverride: "settled" } }],
-      },
-      active: ["p", "  b", "    c", "    a"],
-    },
-    {
-      name: "keeps a delegate with its parent and sends a finished native agent to Settled",
-      input: {
-        active: [root],
-        members: [
-          child("delegate", "root", "subagent", 2),
-          child("native", "root", "subagent", 3, { native: true }),
+        active: [
+          { id: "newer", at: 9 },
+          root,
+          fork("a", "root", 3),
+          fork("b", "a", 5, { moved: "root" }),
+          fork("c", "a", 4, { moved: "top-level" }),
+          fork("under-c", "c", 2),
+          fork("z", "root", 4),
         ],
       },
-      active: ["p", "  root", "    delegate"],
-      settled: ["p", "  (root)", "    native"],
+      active: ["p", "  newer", "  root", "    a", "    b", "    z", "  c", "    under-c"],
     },
     {
-      name: "sends any working agent to Working and any that asks to the active tree",
+      name: "keeps several outdented threads in sibling order, and chains of them",
       input: {
-        active: [root],
-        members: [
-          child("delegate", "root", "subagent", 2, { live: true }),
-          child("native", "root", "subagent", 3, { native: true, live: true }),
-          child("asking", "root", "subagent", 4, { native: true, live: true, state: "input" }),
+        active: [
+          root,
+          fork("old", "root", 2, { moved: "top-level" }),
+          fork("new", "root", 5, { moved: "top-level" }),
+          fork("of-new", "new", 1, { moved: "top-level" }),
+          { id: "other", at: 4 },
         ],
       },
-      active: ["p", "  root", "    asking"],
-      working: ["p", "  (root)", "    native", "    delegate"],
+      active: ["p", "  root", "  new", "  of-new", "  old", "  other"],
     },
     {
-      name: "takes a settled parent's agents and side chats along, but not its forks",
+      name: "raises a thread with what was outdented from it",
       input: {
-        active: [fork("fork", "root", 5)],
-        settled: [{ ...root, override: "settled" }],
+        active: [
+          { id: "other", at: 9 },
+          root,
+          fork("asks", "root", 2, { moved: "top-level", state: "input" }),
+        ],
+      },
+      active: ["p", "  root", "  asks", "  other"],
+    },
+    {
+      name: "holds the places of parents that are working, pinned, snoozed or settled by themselves",
+      input: {
+        active: [
+          fork("f1", "busy", 4),
+          fork("f2", "top", 3),
+          fork("f3", "asleep", 2),
+          fork("f4", "done", 1),
+        ],
+        working: [{ id: "busy", state: "running", live: true }],
+        pinned: [{ id: "top" }, { id: "quiet" }],
+        snoozed: [{ id: "asleep", state: "snoozed" }],
+        settled: [{ id: "done", override: "settled" }],
+      },
+      active: [
+        "p",
+        "  (busy)",
+        "    f1",
+        "  (top)",
+        "    f2",
+        "  (asleep)",
+        "    f3",
+        "  (done)",
+        "    f4",
+      ],
+      working: ["p", "  busy"],
+      settled: ["p", "  done"],
+    },
+    {
+      name: "shows a ghost for every ancestor up to the top level, in each section",
+      input: {
+        active: [root, fork("c", "b", 1)],
+        working: [fork("busy", "c", 1, { state: "running", live: true })],
+        settled: [
+          fork("a", "root", 1, { override: "settled" }),
+          fork("b", "a", 1, { override: "settled" }),
+        ],
+      },
+      active: ["p", "  root", "    (a)", "      (b)", "        c"],
+      working: ["p", "  (root)", "    (a)", "      (b)", "        (c)", "          busy"],
+      settled: ["p", "  (root)", "    a", "      b"],
+    },
+    {
+      name: "takes the branch along with a settle, except what runs, needs the user or came after",
+      input: {
+        active: [
+          fork("along", "root", 9),
+          fork("deep", "along", 8, { state: "unread" }),
+          fork("asks", "along", 7, { state: "input" }),
+          fork("failed", "root", 6, { state: "failed" }),
+          fork("woke", "root", 5, { state: "woke" }),
+          fork("result", "root", 12, { state: "unread" }),
+          fork("made-later", "root", 4, { created: 11 }),
+          fork("kept", "root", 3, { override: "active" }),
+          fork("under-kept", "kept", 2),
+          fork("out", "root", 1, { moved: "top-level" }),
+        ],
+        working: [fork("busy", "along", 2, { state: "running", live: true })],
+        settled: [{ ...root, ...settledBranch }],
         members: [
-          child("delegate", "root", "subagent", 3),
-          child("nested", "delegate", "subagent", 2),
+          child("delegate", "along", "subagent", 4),
+          child("live", "root", "subagent", 3, { live: true }),
+          child("asking", "root", "subagent", 2, { live: true, state: "input" }),
+          child("native-failed", "root", "subagent", 1, { native: true, state: "failed" }),
           child("chat", "root", "side-chat", 1),
-        ],
-      },
-      active: ["p", "  fork"],
-      settled: ["p", "  root", "    delegate", "      nested", "    chat"],
-    },
-    {
-      name: "shows a settled parent's kept-open, working and asking members where they belong",
-      input: {
-        active: [fork("fork", "root", 5)],
-        settled: [{ ...root, override: "settled" }],
-        members: [
-          child("kept", "root", "subagent", 4, { override: "active" }),
-          child("under-kept", "kept", "subagent", 3),
-          child("busy", "root", "subagent", 2, { live: true }),
-          child("asking", "root", "subagent", 1, { live: true, state: "input" }),
-          child("asking-chat", "root", "side-chat", 0, { state: "input" }),
         ],
       },
       active: [
         "p",
         "  (root)",
-        "    fork",
+        "    (along)",
+        "      asks",
+        "    asking",
+        "    failed",
+        "    native-failed",
+        "    result",
+        "    woke",
+        "    made-later",
         "    kept",
         "      under-kept",
-        "    asking",
-        "    asking-chat",
+        "  out",
       ],
-      working: ["p", "  (root)", "    busy"],
-      settled: ["p", "  root"],
+      working: ["p", "  (root)", "    (along)", "      busy", "    live"],
+      settled: ["p", "  root", "    along", "      deep", "      delegate", "    chat"],
     },
     {
-      name: "shows every ancestor between a member and its place as context",
+      name: "takes nothing along with a settle that was not for the branch",
       input: {
-        active: [root],
+        active: [fork("fork", "root", 5)],
+        settled: [{ ...root, override: "settled" }],
         members: [
-          child("settled", "root", "subagent", 2, { override: "settled" }),
-          child("kept", "settled", "subagent", 1, { override: "active" }),
-          child("lost", "gone", "subagent"),
-        ],
-      },
-      active: ["p", "  root", "    (settled)", "      kept", "    lost"],
-      settled: ["p", "  (root)", "    settled"],
-    },
-    {
-      name: "shows a pinned thread's agents and side chats under it as context, not its forks",
-      input: {
-        active: [fork("fork", "root", 9)],
-        pinned: [root, { id: "quiet" }],
-        members: [
-          child("delegate", "root", "subagent", 2),
-          child("chat", "root", "side-chat", 1),
-          child("native", "root", "subagent", 1, { native: true }),
+          child("delegate", "root", "subagent", 4),
+          child("native", "root", "subagent", 2, { native: true }),
+          child("chat", "root", "side-chat", 3),
         ],
       },
       active: ["p", "  (root)", "    fork", "    delegate", "    chat"],
-      settled: ["p", "  (root)", "    native"],
+      settled: ["p", "  root", "    native"],
     },
     {
-      name: "hides a snoozed thread's finished members and shows its live ones",
+      name: "hides a snoozed branch, except what runs, needs the user or came after",
       input: {
-        snoozed: [root],
+        active: [
+          fork("along", "root", 5),
+          fork("asks", "along", 4, { state: "input" }),
+          fork("kept", "root", 3, { override: "active" }),
+        ],
+        working: [fork("busy", "root", 2, { state: "running", live: true })],
+        settled: [fork("done", "root", 1, { override: "settled" })],
+        snoozed: [{ ...root, ...snoozedBranch }],
         members: [
           child("delegate", "root", "subagent"),
+          child("native", "root", "subagent", 0, { native: true }),
           child("chat", "root", "side-chat"),
-          child("busy", "root", "subagent", 0, { live: true }),
+          child("live", "along", "subagent", 0, { live: true }),
         ],
       },
-      working: ["p", "  (root)", "    busy"],
+      active: ["p", "  (root)", "    (along)", "      asks"],
+      working: ["p", "  (root)", "    busy", "    (along)", "      live"],
+      settled: ["p", "  (root)", "    done"],
     },
     {
-      name: "brings no agents for a settled thread its shelf does not show, except open ones",
+      name: "brings a snoozed branch back when it wakes",
       input: {
-        settledUnshown: [{ ...root, override: "settled" }],
-        members: [
-          child("settled", "root", "subagent"),
-          child("kept", "root", "subagent", 0, { override: "active" }),
+        active: [
+          { ...root, state: "woke", overrides: { snoozedBranch: true } },
+          fork("along", "root", 5),
         ],
       },
-      active: ["p", "  (root)", "    kept"],
+      active: ["p", "  root", "    along"],
+    },
+    {
+      name: "lets the nearest settled or snoozed branch decide",
+      input: {
+        active: [fork("hidden", "asleep", 4), fork("settled", "done", 3)],
+        settled: [{ ...root, ...settledBranch }, fork("done", "nap", 1, settledBranch)],
+        snoozed: [fork("asleep", "root", 2, snoozedBranch), fork("nap", "root", 2, snoozedBranch)],
+      },
+      settled: ["p", "  root", "    (nap)", "      done", "        settled"],
+    },
+    {
+      name: "keeps a pinned or snoozed thread where it is in a settled branch",
+      input: {
+        active: [fork("under", "top", 1)],
+        pinned: [fork("top", "root", 2)],
+        snoozed: [fork("asleep", "root", 2, { state: "snoozed" })],
+        settled: [{ ...root, ...settledBranch }],
+      },
+      settled: ["p", "  root", "    (top)", "      under"],
+    },
+    {
+      name: "places agents and side chats by themselves",
+      input: {
+        working: [{ ...root, state: "running", live: true }],
+        members: [
+          child("delegate", "root", "subagent", 6),
+          child("native", "root", "subagent", 5, { native: true }),
+          child("live", "root", "subagent", 4, { native: true, live: true }),
+          child("asking", "root", "subagent", 3, { native: true, live: true, state: "input" }),
+          child("settled", "root", "subagent", 2, { override: "settled" }),
+          child("chat", "root", "side-chat", 1),
+          child("chatting", "root", "side-chat", 0, { state: "running", live: true }),
+        ],
+      },
+      active: ["p", "  (root)", "    asking", "    delegate", "    chat"],
+      working: ["p", "  root", "    chatting", "    live"],
+      settled: ["p", "  (root)", "    native", "    settled"],
+    },
+    {
+      name: "puts a thread whose parent is gone under the nearest ancestor left",
+      input: {
+        active: [
+          root,
+          fork("a", "root", 4),
+          fork("by-archived", "archived", 3),
+          fork("by-unknown", "unknown", 2),
+          fork("moved", "a", 1, { moved: "archived" }),
+          { id: "alone", root: "lost", parent: "lost", kind: "fork" },
+        ],
+        members: [child("agent", "unknown", "subagent")],
+        elsewhere: [fork("archived", "a", 1, { overrides: { archivedAt: atHour(1) } })],
+      },
+      active: [
+        "p",
+        "  root",
+        "    a",
+        "      by-archived",
+        "      moved",
+        "    by-unknown",
+        "    agent",
+        "  alone",
+      ],
+    },
+    {
+      name: "shows what is left of an archived thread's agents and side chats only while live",
+      input: {
+        members: [
+          child("idle", "lost", "subagent", 1, { root: "lost" }),
+          child("chat", "lost", "side-chat", 1, { root: "lost" }),
+          child("live", "lost", "subagent", 1, { root: "lost", live: true }),
+        ],
+      },
+      working: ["p", "  live"],
+    },
+    {
+      name: "waits with what a settled thread takes along until the shelf shows that thread",
+      input: {
+        settledUnshown: [{ ...root, ...settledBranch }],
+        active: [
+          fork("along", "root", 5),
+          fork("open", "root", 4),
+          fork("asks", "root", 3, { state: "input" }),
+        ],
+        members: [
+          child("agent", "along", "subagent"),
+          child("native", "asks", "subagent", 0, { native: true }),
+          child("kept", "root", "subagent", 0, { override: "active" }),
+        ],
+        open: "open",
+      },
+      active: ["p", "  (root)", "    asks", "    kept"],
+      settled: ["p", "  (root)", "    open"],
     },
     {
       name: "keeps a settled side chat's own row, and its agents under it",
       input: {
         active: [root],
-        settled: [child("chat", "root", "side-chat", 1, { override: "settled" })],
+        settled: [child("chat", "root", "side-chat", 1, settledBranch)],
         members: [child("agent", "chat", "subagent")],
       },
       active: ["p", "  root"],
@@ -389,8 +557,8 @@ describe("buildSidebarTree", () => {
       name: "limits each parent's settled agents, newest first, and counts the rest",
       input: {
         settled: [
-          { ...root, override: "settled" },
-          { id: "other", override: "settled" },
+          { ...root, ...settledBranch },
+          { id: "other", ...settledBranch, since: 9 },
         ],
         members: [1, 2, 3].flatMap((at) => [
           child(`r${at}`, "root", "subagent", at),
@@ -412,6 +580,15 @@ describe("buildSidebarTree", () => {
       ],
     },
     {
+      name: "never hides a fork or side chat among its parent's older agents",
+      input: {
+        active: [{ id: "fork", root: "root", parent: "agent-1", kind: "fork", at: 1 }],
+        settled: [{ ...root, ...settledBranch }],
+        members: [1, 2, 3, 4].map((hour) => child(`agent-${hour}`, "root", "subagent", hour)),
+      },
+      settled: ["p", "  root", "    agent-4", "    agent-3", "    agent-1", "      fork", "    +1"],
+    },
+    {
       name: "orders Settled by settle time, whatever the state",
       input: {
         settled: [
@@ -423,7 +600,7 @@ describe("buildSidebarTree", () => {
       settled: ["q", "  q-newest", "p", "  new", "  old"],
     },
     {
-      name: "shows only live agents, past idle ones, where finished agents are not served",
+      name: "shows only live agents, under ghosts of idle ones, where finished agents are not served",
       input: {
         active: [root],
         members: [
@@ -433,25 +610,40 @@ describe("buildSidebarTree", () => {
         ],
         agentEnvironmentIds: new Set(),
       },
-      active: ["p", "  root", "    under-idle"],
+      active: ["p", "  root", "    (idle)", "      under-idle"],
     },
     {
-      name: "ignores members caught in a lineage cycle",
+      name: "leaves out what is not in scope",
       input: {
         active: [root],
-        members: [child("x", "y", "subagent"), child("y", "x", "subagent")],
+        members: [
+          child("agent", "root", "subagent"),
+          { ...child("other", "elsewhere", "subagent", 0, { live: true }), root: "elsewhere" },
+        ],
+        elsewhere: [{ id: "elsewhere", project: "q" }],
       },
-      active: ["p", "  root"],
+      active: ["p", "  root", "    agent"],
     },
     {
-      name: "orders families and projects by their most urgent member, then recency",
+      name: "shows every thread of a lineage cycle",
+      input: {
+        active: [root, fork("a", "b", 5), fork("b", "a", 4)],
+        members: [child("x", "y", "subagent"), child("y", "x", "subagent", 0, { live: true })],
+      },
+      active: ["p", "  a", "    b", "  root"],
+      working: ["p", "  (x)", "    y"],
+    },
+    {
+      name: "orders siblings and projects by their branch's most urgent thread, then recency",
       input: {
         active: [
           { id: "idle-new", at: 20 },
           { id: "idle-old", at: 3 },
           { id: "asked", at: 1, project: "q" },
-          fork("failed", "root", 2, { state: "failed" }),
           root,
+          fork("quiet", "root", 9),
+          fork("holds-failed", "root", 2),
+          fork("failed", "holds-failed", 2, { state: "failed" }),
         ],
         members: [
           {
@@ -470,7 +662,9 @@ describe("buildSidebarTree", () => {
         "    asking",
         "p",
         "  root",
-        "    failed",
+        "    holds-failed",
+        "      failed",
+        "    quiet",
         "  idle-new",
         "  idle-old",
       ],
@@ -500,7 +694,7 @@ describe("buildSidebarTree", () => {
       active: ["p", "  quiet", "scratch", "  scratch", "unknown", "  unknown"],
     },
     {
-      name: "merges a logical project across environments but not their families",
+      name: "merges a logical project across environments but not their threads",
       input: {
         active: [
           { id: "same", at: 1 },
@@ -541,222 +735,6 @@ describe("buildSidebarTree", () => {
       },
       active: ["p", "  root", "    task"],
     },
-    {
-      name: "puts the user's latest lead at the edge, agents staying with their own parent",
-      input: {
-        active: [
-          fork("old-lead", "root", 2, { lead: 1 }),
-          fork("lead", "old-lead", 3, { lead: 2 }),
-          root,
-        ],
-        members: [child("agent", "root", "subagent"), child("lead-agent", "lead", "subagent")],
-      },
-      active: ["p", "  lead", "    old-lead", "    root", "      agent", "    lead-agent"],
-    },
-    {
-      name: "puts the root back as lead once it is chosen last",
-      input: { active: [fork("fork", "root", 3, { lead: 1 }), { ...root, lead: 2 }] },
-      active: ["p", "  root", "    fork"],
-    },
-    {
-      name: "breaks a tie between leads by id",
-      input: {
-        active: [fork("a", "root", 3, { lead: 1 }), fork("b", "root", 2, { lead: 1 }), root],
-      },
-      active: ["p", "  b", "    a", "    root"],
-    },
-    {
-      name: "replaces a settled lead on screen, by the root and not by an earlier choice",
-      input: {
-        active: [fork("old-lead", "root", 9, { lead: 1 }), root],
-        settled: [fork("lead", "root", 2, { lead: 2, override: "settled" })],
-      },
-      active: ["p", "  root", "    old-lead"],
-      settled: ["p", "  lead"],
-    },
-    {
-      name: "attaches a family to a lead shown as context, as to a root",
-      input: {
-        active: [fork("lead", "root", 1, { lead: 1 })],
-        working: [fork("busy", "root", 2)],
-        members: [child("agent", "lead", "subagent", 0, { live: true })],
-      },
-      active: ["p", "  lead"],
-      working: ["p", "  (lead)", "    busy", "    agent"],
-    },
-    {
-      name: "leads the family without its root, and an unknown lead is no lead",
-      input: {
-        active: [
-          fork("a", "gone", 2, { root: "gone", lead: 1 }),
-          fork("b", "gone", 4, { root: "gone" }),
-        ],
-        elsewhere: [fork("archived", "gone", 9, { root: "gone", lead: 5 })],
-      },
-      active: ["p", "  a", "    b"],
-    },
-    {
-      name: "ignores a lead choice on a thread that shows under its parent",
-      input: { active: [root], members: [child("agent", "root", "subagent", 0, { lead: 1 })] },
-      active: ["p", "  root", "    agent"],
-    },
-    {
-      name: "nests forks under their own parent, under forks too, up to three steps",
-      input: {
-        active: [
-          root,
-          fork("a", "root", 5),
-          fork("b", "a", 4, { nested: true }),
-          fork("c", "b", 3, { nested: true }),
-          fork("d", "c", 2, { nested: true }),
-          fork("plain", "a", 1),
-        ],
-        members: [child("agent", "b", "subagent")],
-      },
-      active: [
-        "p",
-        "  root",
-        "    a",
-        "      b",
-        "        c",
-        "        d",
-        "        agent",
-        "    plain",
-      ],
-    },
-    {
-      name: "shows a nested fork at the edge while it leads, its parent under it",
-      input: {
-        active: [
-          root,
-          fork("a", "root", 5),
-          fork("b", "a", 4, { nested: true, lead: 1 }),
-          fork("c", "b", 3, { nested: true }),
-        ],
-      },
-      active: ["p", "  b", "    a", "    c", "    root"],
-    },
-    {
-      name: "keeps a nested fork in its parent's section, whether it works or rests",
-      input: {
-        active: [root, fork("a", "root", 5), fork("resting", "busy", 4, { nested: true })],
-        working: [fork("busy", "root", 3), fork("running", "a", 2, { nested: true, live: true })],
-        members: [child("chat", "resting", "side-chat")],
-      },
-      active: ["p", "  root", "    a", "      running"],
-      working: ["p", "  busy", "    resting", "      chat"],
-    },
-    {
-      name: "shows a nested fork that asks, failed, has news or woke in the active tree",
-      input: {
-        active: [
-          fork("asking", "busy", 4, { nested: true, state: "input" }),
-          fork("failed", "busy", 3, { nested: true, state: "failed" }),
-          fork("fresh", "old", 2, { nested: true, state: "unread" }),
-          fork("woke", "old", 1, { nested: true, state: "woke" }),
-        ],
-        working: [fork("busy", "root", 5)],
-        settled: [
-          { ...root, override: "settled" },
-          fork("old", "root", 1, { override: "settled" }),
-        ],
-      },
-      active: [
-        "p",
-        "  (busy)",
-        "    asking",
-        "    failed",
-        "    (old)",
-        "      fresh",
-        "      woke",
-      ],
-      working: ["p", "  busy"],
-      settled: ["p", "  root", "    old"],
-    },
-    {
-      name: "takes a settled parent's nested forks along, with their own agents",
-      input: {
-        active: [
-          fork("along", "root", 5, { nested: true }),
-          fork("kept", "root", 4, { nested: true, override: "active" }),
-          fork("deep", "along", 3, { nested: true }),
-          fork("plain", "root", 2),
-          fork("summarizing", "root", 1, { nested: true, state: "summarizing" }),
-        ],
-        working: [fork("busy", "root", 6, { nested: true, live: true })],
-        settled: [{ ...root, override: "settled" }],
-        members: [child("agent", "along", "subagent")],
-      },
-      active: ["p", "  (root)", "    kept", "    plain", "    summarizing"],
-      working: ["p", "  (root)", "    busy"],
-      settled: ["p", "  root", "    along", "      deep", "      agent"],
-    },
-    {
-      name: "settles a nested fork by itself, with its parent as context",
-      input: {
-        active: [root],
-        settled: [fork("done", "root", 5, { nested: true, override: "settled" })],
-      },
-      active: ["p", "  root"],
-      settled: ["p", "  (root)", "    done"],
-    },
-    {
-      name: "shows what goes along with a settled parent its shelf does not show yet",
-      input: {
-        settledUnshown: [{ ...root, override: "settled" }],
-        active: [
-          fork("along", "root", 5, { nested: true }),
-          fork("deep", "along", 3, { nested: true }),
-        ],
-        members: [child("agent", "along", "subagent"), child("root-agent", "root", "subagent")],
-      },
-      settled: ["p", "  (root)", "    along", "      deep", "      agent"],
-    },
-    {
-      name: "never hides a nested fork among its parent's older agents",
-      input: {
-        active: [
-          { id: "fork", root: "root", parent: "agent-1", kind: "fork", at: 1, nested: true },
-        ],
-        settled: [{ ...root, override: "settled" }],
-        members: [1, 2, 3, 4].map((hour) => child(`agent-${hour}`, "root", "subagent", hour)),
-      },
-      settled: ["p", "  root", "    agent-4", "    agent-3", "    agent-1", "      fork", "    +1"],
-    },
-    {
-      name: "keeps a nested fork in its own section under a snoozed parent or a finished agent",
-      input: {
-        active: [
-          { id: "other" },
-          fork("a", "root", 5, { nested: true }),
-          { id: "b", root: "other", parent: "native", kind: "fork", at: 1, nested: true },
-        ],
-        snoozed: [root],
-        members: [{ id: "native", root: "other", parent: "other", kind: "subagent", native: true }],
-      },
-      active: ["p", "  (root)", "    a", "  other", "    (native)", "      b"],
-      settled: ["p", "  (other)", "    native"],
-    },
-    {
-      name: "shows a pinned parent as context over its nested forks, and a pinned nested fork on top",
-      input: {
-        active: [fork("a", "root", 5, { nested: true })],
-        pinned: [root, fork("top", "root", 4, { nested: true })],
-      },
-      active: ["p", "  (root)", "    a"],
-    },
-    {
-      name: "treats a nested fork without its parent as an ordinary fork",
-      input: { active: [root, fork("a", "gone", 5, { nested: true })] },
-      active: ["p", "  root", "    a"],
-    },
-    {
-      name: "shows every nested fork of a lineage cycle",
-      input: {
-        active: [root, fork("a", "b", 5, { nested: true }), fork("b", "a", 4, { nested: true })],
-      },
-      active: ["p", "  root", "    b", "      a"],
-    },
   ])("$name", ({ input, active = [], working = [], settled = [] }) => {
     const tree = build(input);
     expect({
@@ -767,94 +745,215 @@ describe("buildSidebarTree", () => {
   });
 });
 
-describe("buildSidebarTree keeps every thread", () => {
+describe("buildSidebarTree gives every thread its one row", () => {
   type Place = "active" | "working" | "settled" | "settledUnshown" | "pinned" | "snoozed";
-  type Own = { readonly place: Place; readonly rest: Partial<Spec> };
-  const owns: Readonly<Record<string, Own>> = {
+  interface State {
+    readonly place: Place;
+    readonly rest: Partial<Spec>;
+    /** Shown in its own section although its branch, put away at 10, is not. */
+    readonly standsOut?: true;
+    readonly takes?: "settled" | "snoozed";
+  }
+  const forkStates: Readonly<Record<string, State>> = {
     idle: { place: "active", rest: {} },
-    unread: { place: "active", rest: { state: "unread" } },
-    asks: { place: "active", rest: { state: "input" } },
-    failed: { place: "active", rest: { state: "failed" } },
-    woke: { place: "active", rest: { state: "woke" } },
-    summarizing: { place: "active", rest: { state: "summarizing" } },
-    kept: { place: "active", rest: { override: "active" } },
-    working: { place: "working", rest: { state: "running", live: true } },
+    unread: { place: "active", rest: { state: "unread", at: 5 } },
+    "unread since": { place: "active", rest: { state: "unread", at: 12 }, standsOut: true },
+    "created since": { place: "active", rest: { created: 12 }, standsOut: true },
+    asks: { place: "active", rest: { state: "input" }, standsOut: true },
+    failed: { place: "active", rest: { state: "failed" }, standsOut: true },
+    woke: { place: "active", rest: { state: "woke" }, standsOut: true },
+    summarizing: { place: "active", rest: { state: "summarizing" }, standsOut: true },
+    "kept open": { place: "active", rest: { override: "active" } },
+    working: { place: "working", rest: { state: "running", live: true }, standsOut: true },
     settled: { place: "settled", rest: { override: "settled" } },
     pinned: { place: "pinned", rest: { overrides: { pinnedAt: atHour(1) } } },
-    snoozed: { place: "snoozed", rest: {} },
+    snoozed: { place: "snoozed", rest: { state: "snoozed" } },
   };
-  const parents: Readonly<Record<string, Own>> = {
-    ...owns,
-    "settled beyond the shelf": { place: "settledUnshown", rest: { override: "settled" } },
+  const ancestorStates: Readonly<Record<string, State | null>> = {
+    idle: forkStates.idle!,
+    asks: forkStates.asks!,
+    working: forkStates.working!,
+    "kept open": forkStates["kept open"]!,
+    pinned: forkStates.pinned!,
+    settled: forkStates.settled!,
+    snoozed: forkStates.snoozed!,
+    "settled branch": {
+      place: "settled",
+      rest: { override: "settled", branch: true },
+      takes: "settled",
+    },
+    "settled branch beyond the shelf": {
+      place: "settledUnshown",
+      rest: { override: "settled", branch: true },
+      takes: "settled",
+    },
+    "snoozed branch": {
+      place: "snoozed",
+      rest: { state: "snoozed", branch: true },
+      takes: "snoozed",
+    },
+    archived: null,
+    "not known": null,
   };
-  const chain: Spec = { id: "chain", root: "root", parent: "parent", kind: "fork", nested: true };
+  const memberStates: Readonly<Record<string, State>> = {
+    "delegate, idle": { place: "active", rest: { kind: "subagent" } },
+    "delegate, unread since": {
+      place: "active",
+      rest: { kind: "subagent", state: "unread", at: 12 },
+    },
+    "delegate, failed": {
+      place: "active",
+      rest: { kind: "subagent", state: "failed" },
+      standsOut: true,
+    },
+    "delegate, kept open": { place: "active", rest: { kind: "subagent", override: "active" } },
+    "delegate, settled": { place: "settled", rest: { kind: "subagent", override: "settled" } },
+    "delegate, live": { place: "working", rest: { kind: "subagent", live: true }, standsOut: true },
+    "native, idle": { place: "settled", rest: { kind: "subagent", native: true } },
+    "native, kept open": {
+      place: "active",
+      rest: { kind: "subagent", native: true, override: "active" },
+    },
+    "native, asks": {
+      place: "active",
+      rest: { kind: "subagent", native: true, live: true, state: "input" },
+      standsOut: true,
+    },
+    "side chat, idle": { place: "active", rest: { kind: "side-chat" } },
+    "side chat, unread since": {
+      place: "active",
+      rest: { kind: "side-chat", state: "unread", at: 12 },
+      standsOut: true,
+    },
+    "side chat, live": {
+      place: "working",
+      rest: { kind: "side-chat", state: "running", live: true },
+      standsOut: true,
+    },
+  };
+  const positions = [undefined, "root", "top-level"] as const;
 
-  it.each(
-    Object.keys(owns).flatMap((own) =>
-      [...Object.keys(parents), "archived", "gone"].map((parent) => ({ own, parent })),
-    ),
-  )("$own thread, $parent parent", ({ own, parent }) => {
-    for (const between of ["none", "delegate", "native", "side-chat", "fork"] as const) {
-      for (const nested of [true, undefined]) {
-        for (const lead of ["none", "thread", "parent"]) {
+  interface Case {
+    readonly own: State;
+    readonly parent: string;
+    readonly root: string;
+    readonly moved: (typeof positions)[number];
+    readonly parentMoved: boolean;
+    readonly isFork: boolean;
+  }
+
+  /** The thread's tree ancestors, nearest first. */
+  function ancestorsOf({ parent, moved, parentMoved }: Case): ReadonlyArray<"parent" | "root"> {
+    if (moved === "top-level") return [];
+    if (moved === "root" || ancestorStates[parent] === null) return ["root"];
+    return parentMoved ? ["parent"] : ["parent", "root"];
+  }
+
+  function expectedSection(test: Case): "active" | "working" | "settled" | null {
+    const { own } = test;
+    if (own.place === "pinned" || own.place === "snoozed") return null;
+    const ancestors = ancestorsOf(test).map((id) => ancestorStates[test[id]]!);
+    let keptOpen = own.rest.override === "active";
+    let top: State | undefined;
+    for (const state of ancestors) {
+      keptOpen ||= state.rest.override === "active";
+      if (state.takes === "snoozed" || (state.takes === "settled" && !keptOpen)) {
+        top = state;
+        break;
+      }
+    }
+    const place = own.place === "settledUnshown" ? "settled" : own.place;
+    const settlesItself = own.rest.override === "settled";
+    const section =
+      top === undefined || own.standsOut || settlesItself
+        ? place
+        : top.takes === "settled"
+          ? "settled"
+          : null;
+    if (section !== "settled" || (settlesItself && test.isFork)) return section;
+    const shelfTop =
+      top?.takes === "snoozed"
+        ? ancestors.slice(ancestors.indexOf(top)).find(({ takes }) => takes === "settled")
+        : (top ?? ancestors[0]);
+    return shelfTop?.place === "settledUnshown" ? null : section;
+  }
+
+  const cases = [
+    ...Object.entries(forkStates).map(([name, own]) => ({
+      name: `fork, ${name}`,
+      own,
+      isFork: true,
+    })),
+    ...Object.entries(memberStates).map(([name, own]) => ({ name, own, isFork: false })),
+  ].flatMap(({ name, own, isFork }) =>
+    Object.keys(ancestorStates).map((parent) => ({ name, own, isFork, parent })),
+  );
+
+  it.each(cases)("$name, parent $parent", ({ own, isFork, parent }) => {
+    for (const root of Object.keys(ancestorStates).filter((name) => ancestorStates[name])) {
+      for (const moved of isFork ? positions : [undefined]) {
+        for (const parentMoved of [false, true]) {
+          const test: Case = { own, parent, root, moved, parentMoved, isFork };
           const input: Partial<Record<Place | "members" | "elsewhere", Spec[]>> = {};
           const add = (place: Place | "members" | "elsewhere", spec: Spec) =>
             (input[place] ??= []).push(spec);
+          add(ancestorStates[root]!.place, { id: "root", ...ancestorStates[root]!.rest });
+          const parentState = ancestorStates[parent];
           const parentSpec: Spec = {
             id: "parent",
             root: "root",
             parent: "root",
             kind: "fork",
-            ...parents[parent]?.rest,
-            ...(nested && { nested }),
-            ...(lead === "parent" && { lead: 2 }),
+            ...(parentMoved && { moved: "top-level" }),
+            ...parentState?.rest,
           };
-          add("active", { id: "root" });
-          if (parent === "archived") {
+          if (parentState) add(parentState.place, parentSpec);
+          else if (parent === "archived") {
             add("elsewhere", { ...parentSpec, overrides: { archivedAt: atHour(1) } });
-          } else if (parent !== "gone") add(parents[parent]!.place, parentSpec);
-          if (between === "fork") add("active", chain);
-          else if (between !== "none") {
-            add("members", {
-              id: "between",
-              root: "root",
-              parent: "parent",
-              kind: between === "side-chat" ? between : "subagent",
-              ...(between === "native" && { native: true }),
-            });
           }
-          add(owns[own]!.place, {
+          add(isFork ? own.place : "members", {
             id: "thread",
             root: "root",
-            parent: between === "none" ? "parent" : between === "fork" ? "chain" : "between",
+            parent: "parent",
             kind: "fork",
             at: 1,
-            ...owns[own]!.rest,
-            ...(nested && { nested }),
-            ...(lead === "thread" && { lead: 2 }),
+            ...(moved && { moved }),
+            ...own.rest,
           });
           const tree = build(input);
-          const shown = (["active", "working", "settled"] as const).flatMap((section) =>
-            tree[section].flatMap(({ rows }) =>
-              rows.flatMap((row) =>
-                row.type === "thread" && !row.isContext ? [row.thread.id] : [],
+          const label = JSON.stringify({ root, moved, parentMoved });
+
+          const shownIn = (["active", "working", "settled"] as const).filter((section) =>
+            tree[section].some(({ rows }) =>
+              rows.some(
+                (row) => row.type === "thread" && !row.isContext && row.thread.id === "thread",
               ),
             ),
           );
-          const expected = [
-            "root",
-            ...(["pinned", "snoozed"].includes(own) ? [] : ["thread"]),
-            ...(between === "fork" ? ["chain"] : []),
-            ...(["pinned", "snoozed", "settled beyond the shelf", "archived", "gone"].includes(
-              parent,
-            )
-              ? []
-              : ["parent"]),
-          ];
-          expect(
-            shown.filter((id) => id !== "between").toSorted(),
-            `${between}, ${nested ? "nested" : "plain"}, lead: ${lead}`,
-          ).toEqual(expected.toSorted());
+          const expected = expectedSection(test);
+          expect(shownIn, label).toEqual(expected === null ? [] : [expected]);
+
+          for (const section of ["active", "working", "settled"] as const) {
+            const rows = tree[section].flatMap((project) =>
+              project.rows.flatMap((row) => (row.type === "thread" ? [row] : [])),
+            );
+            expect(new Set(rows.map(({ key }) => key)).size, label).toBe(rows.length);
+            const byId = new Map(
+              rows.map((row) => [
+                row.isContext ? sidebarTreeContextId(section, row.key) : row.key,
+                row,
+              ]),
+            );
+            const chain: string[] = [];
+            let row = rows.find(({ thread: { id } }) => id === "thread");
+            if (row === undefined) continue;
+            expect(row.depth, label).toBe(ancestorsOf(test).length);
+            while (row.parentKey !== null) {
+              row = byId.get(row.parentKey)!;
+              chain.push(row.thread.id);
+            }
+            expect(chain, label).toEqual(ancestorsOf(test));
+          }
         }
       }
     }
@@ -862,73 +961,51 @@ describe("buildSidebarTree keeps every thread", () => {
 });
 
 describe("resolveSidebarTreeActions", () => {
-  const root = { id: "root" };
-  const fork = (rest: Partial<Spec> = {}): Spec => ({
-    id: "fork",
-    root: "root",
-    parent: "root",
-    kind: "fork",
-    ...rest,
-  });
-  const archived = { overrides: { archivedAt: atHour(1) } };
+  const id = ThreadId.make;
+  const specs = (moves: Readonly<Record<string, string>>): ReadonlyArray<Spec> => [
+    { id: "root", ...(moves.root && { moved: moves.root }) },
+    ...["a", "b", "c"].map((name, index): Spec => ({
+      id: name,
+      root: "root",
+      parent: ["root", "a", "b"][index]!,
+      kind: "fork",
+      ...(moves[name] && { moved: moves[name] }),
+    })),
+    { id: "agent", root: "root", parent: "a", kind: "subagent" },
+    { id: "chat", root: "root", parent: "a", kind: "side-chat" },
+    { id: "alone", root: "gone", parent: "gone", kind: "fork" },
+  ];
 
   it.each<{
-    readonly name: string;
     readonly of: string;
-    readonly threads: readonly Spec[];
-    readonly expected: readonly string[];
+    readonly moves?: Readonly<Record<string, string>>;
+    readonly without?: string;
+    readonly expected: SidebarTreeActions;
   }>([
-    { name: "a fork", of: "fork", threads: [root, fork()], expected: ["makeLead", "nest"] },
-    {
-      name: "a nested fork",
-      of: "fork",
-      threads: [root, fork({ nested: true })],
-      expected: ["makeLead", "unnest"],
-    },
-    { name: "a lead", of: "fork", threads: [root, fork({ lead: 1, nested: true })], expected: [] },
-    { name: "the default lead", of: "root", threads: [root, fork()], expected: [] },
-    {
-      name: "a former lead",
-      of: "root",
-      threads: [root, fork({ lead: 1 })],
-      expected: ["makeLead"],
-    },
-    {
-      name: "a root whose fork led before it was archived",
-      of: "root",
-      threads: [root, fork({ lead: 1, ...archived })],
-      expected: [],
-    },
-    { name: "a fork alone", of: "fork", threads: [fork()], expected: [] },
-    {
-      name: "a fork whose parent is gone",
-      of: "fork",
-      threads: [root, fork({ parent: "gone" })],
-      expected: ["makeLead"],
-    },
-    {
-      name: "a subagent",
-      of: "agent",
-      threads: [root, fork({ id: "agent", kind: "subagent" })],
-      expected: [],
-    },
-    {
-      name: "a side chat",
-      of: "chat",
-      threads: [root, fork({ id: "chat", kind: "side-chat" })],
-      expected: [],
-    },
-  ])("$name offers $expected", ({ of, threads: specs, expected }) => {
-    const threads = specs.map(thread);
-    const actions = resolveSidebarTreeActions({
-      thread: threads.find(({ id }) => id === of)!,
-      threads,
-      hasThread: ({ threadId }) => threads.some(({ id }) => id === threadId),
-      delegatedUnderParent: none,
-    });
-    expect(Object.entries(actions).flatMap(([action, on]) => (on ? [action] : []))).toEqual(
-      expected,
-    );
+    { of: "c", expected: { outdent: id("a") } },
+    { of: "c", moves: { c: "a" }, expected: { outdent: id("root"), indent: null } },
+    { of: "c", moves: { c: "root" }, expected: { outdent: "top-level", indent: id("a") } },
+    { of: "c", moves: { c: "top-level" }, expected: { indent: id("root") } },
+    { of: "a", expected: { outdent: "top-level" } },
+    { of: "a", moves: { a: "top-level" }, expected: { indent: null } },
+    // The way back follows the outline, not only the lineage.
+    { of: "c", moves: { c: "top-level", b: "top-level" }, expected: { indent: null } },
+    { of: "c", moves: { b: "top-level" }, expected: { outdent: "top-level" } },
+    // Its parent went elsewhere since.
+    { of: "c", moves: { c: "a", b: "top-level" }, expected: { outdent: id("root"), indent: null } },
+    { of: "c", without: "b", expected: { outdent: "top-level" } },
+    { of: "root", expected: {} },
+    { of: "agent", expected: {} },
+    { of: "chat", expected: {} },
+    { of: "alone", expected: {} },
+    { of: "alone", moves: { alone: "top-level" }, expected: {} },
+  ])("$of with moves $moves", ({ of, moves = {}, without, expected }) => {
+    const threads = specs(moves)
+      .filter((spec) => spec.id !== without)
+      .map(thread);
+    const find = ({ threadId }: { readonly threadId: ThreadId }) =>
+      threads.find((candidate) => candidate.id === threadId);
+    expect(resolveSidebarTreeActions(find({ threadId: id(of) })!, find, none)).toEqual(expected);
   });
 });
 

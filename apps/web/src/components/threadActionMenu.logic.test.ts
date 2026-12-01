@@ -35,15 +35,14 @@ describe("buildThreadActionMenuItems", () => {
         isPinned: reversed,
         isSettled: reversed,
         isSnoozed: reversed,
-        treeActions: { makeLead: true, nest: !reversed, unnest: reversed },
+        treeActions: reversed ? { indent: null } : { outdent: "top-level" },
       });
       const expected = reversed
         ? [
             "unpin",
             "unsettle",
             "unsnooze",
-            "make-lead",
-            "unnest",
+            "indent",
             "rename",
             "regenerate-title",
             "auto-settle",
@@ -54,8 +53,7 @@ describe("buildThreadActionMenuItems", () => {
             "pin",
             "settle",
             "snooze",
-            "make-lead",
-            "nest",
+            "outdent",
             "rename",
             "regenerate-title",
             "auto-settle",

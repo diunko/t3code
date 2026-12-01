@@ -90,8 +90,7 @@ vi.mock("../state/threads", () => ({
       "pin",
       "unpin",
       "reorderPin",
-      "makeLead",
-      "setNested",
+      "setTreeParent",
       "snooze",
       "unsnooze",
       "stopSession",
@@ -103,7 +102,7 @@ vi.mock("../state/vcs", () => ({
 }));
 vi.mock("../state/entities", () => ({
   readEnvironmentServerConfigLoaded: () => true,
-  readEnvironmentSupportsThreadTreeIntent: () => true,
+  readEnvironmentSupportsThreadTreeParent: () => true,
   readThreadShell: (ref: ScopedThreadRef) =>
     state.threads.find(
       (thread) => thread.environmentId === ref.environmentId && thread.id === ref.threadId,
@@ -161,6 +160,7 @@ vi.mock("../components/ui/toast", () => ({
 }));
 vi.mock("./useHandleNewThread", () => ({ useNewThreadHandler: () => async () => {} }));
 vi.mock("./useSettings", () => ({
+  useThreadsTreeSidebarEnabled: () => false,
   useClientSettings: (select: (settings: unknown) => unknown) =>
     select({
       sidebarThreadSortOrder: "createdAt",
@@ -228,12 +228,9 @@ const operations = [
     run: (actions: ThreadActions, ref: ScopedThreadRef) => actions.reorderPinnedThread(ref, "b"),
   },
   {
-    name: "makeLead",
-    run: (actions: ThreadActions, ref: ScopedThreadRef) => actions.makeThreadLead(ref),
-  },
-  {
-    name: "setNested",
-    run: (actions: ThreadActions, ref: ScopedThreadRef) => actions.setThreadNested(ref, true),
+    name: "setTreeParent",
+    run: (actions: ThreadActions, ref: ScopedThreadRef) =>
+      actions.setThreadTreeParent(ref, "top-level"),
   },
 ] as const;
 

@@ -34,7 +34,11 @@ vi.mock("react", async (original) => ({
   useRef: (value: unknown) => ({ current: value }),
 }));
 vi.mock("@tanstack/react-router", () => ({ useRouter: () => router }));
-vi.mock("./useSettings", () => ({ useClientSettings: () => false }));
+const threadsTree = vi.hoisted(() => ({ enabled: false, supported: true }));
+vi.mock("./useSettings", () => ({
+  useClientSettings: () => false,
+  useThreadsTreeSidebarEnabled: () => threadsTree.enabled,
+}));
 vi.mock("./useHandleNewThread", () => ({
   useNewThreadHandler: () => async () => {
     router.state.location.href = "/draft/project";
@@ -50,6 +54,7 @@ const threadShell = vi.hoisted(() => ({
   pinOrderKey: "a0",
   pinnedAt: null as string | null,
   snoozedUntil: null as string | null,
+  snoozedBranch: false,
   projectId: "project",
   environmentId: "undo-env",
   session: null,
@@ -59,6 +64,7 @@ const shellLoaded = vi.hoisted(() => ({ current: true }));
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
   readEnvironmentServerConfigLoaded: () => true,
+  readEnvironmentSupportsThreadTreeParent: () => threadsTree.supported,
   readThreadShell: () => (shellLoaded.current ? threadShell : null),
 }));
 vi.mock("../state/use-atom-command", () => ({
@@ -108,6 +114,8 @@ beforeEach(() => {
   router.state.matches[0]!.params = {};
   threadShell.pinnedAt = null;
   threadShell.snoozedUntil = null;
+  threadShell.snoozedBranch = false;
+  Object.assign(threadsTree, { enabled: false, supported: true });
   shellLoaded.current = true;
 });
 afterEach(() => {
@@ -252,10 +260,34 @@ describe("settle and snooze Undo", () => {
     expect(commands.unsettle).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { enabled: true, supported: true, taken: { withBranch: true } },
+    { enabled: true, supported: false, taken: {} },
+    { enabled: false, supported: true, taken: {} },
+  ])(
+    "takes the branch along in the tree, where the server can: $enabled, $supported",
+    async ({ taken, ...setup }) => {
+      Object.assign(threadsTree, setup);
+      const snoozedUntil = "2100-01-01T00:00:00.000Z";
+      const { environmentId, threadId } = target;
+      await useThreadActions().settleThread(target);
+      expect(commands.settle).toHaveBeenCalledExactlyOnceWith({
+        environmentId,
+        input: { threadId, ...taken },
+      });
+      await useThreadActions().snoozeThread(target, snoozedUntil);
+      expect(commands.snooze).toHaveBeenCalledExactlyOnceWith({
+        environmentId,
+        input: { threadId, snoozedUntil, ...taken },
+      });
+    },
+  );
+
   it("re-pins and re-snoozes a thread that settling had cleared", async () => {
     const snoozedUntil = "2030-01-01T09:00:00.000Z";
     threadShell.pinnedAt = "2026-01-01T00:00:00.000Z";
     threadShell.snoozedUntil = snoozedUntil;
+    threadShell.snoozedBranch = true;
     const actions = useThreadActions();
     await actions.settleThread(target);
     await currentUndo()();
@@ -266,7 +298,7 @@ describe("settle and snooze Undo", () => {
     });
     expect(commands.snooze).toHaveBeenCalledExactlyOnceWith({
       environmentId: target.environmentId,
-      input: { threadId: target.threadId, snoozedUntil },
+      input: { threadId: target.threadId, snoozedUntil, withBranch: true },
     });
   });
 

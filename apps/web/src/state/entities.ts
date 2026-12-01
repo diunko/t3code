@@ -368,10 +368,10 @@ export function readEnvironmentSupportsAutoSettleOptOut(environmentId: Environme
   );
 }
 
-export function readEnvironmentSupportsThreadTreeIntent(environmentId: EnvironmentId): boolean {
+export function readEnvironmentSupportsThreadTreeParent(environmentId: EnvironmentId): boolean {
   return (
     appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
-      .threadTreeIntent === true
+      .threadTreeParent === true
   );
 }
 

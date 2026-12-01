@@ -144,8 +144,9 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
       pinOrderKey: "a0",
       activeOrderKey: "a1",
       autoSettleDisabledAt: snoozedAt,
-      leadAt: snoozedAt,
-      nested: true,
+      treeParent: "top-level",
+      settledBranch: true,
+      snoozedBranch: true,
       delegatedFrom: {
         environmentId: EnvironmentId.make("linked-environment"),
         threadId: ThreadId.make("linked-parent"),
@@ -168,8 +169,9 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
     assert.isNull(result.targetThread.pinOrderKey);
     assert.isNull(result.targetThread.activeOrderKey);
     assert.isNull(result.targetThread.autoSettleDisabledAt);
-    assert.isNull(result.targetThread.leadAt);
-    assert.isFalse(result.targetThread.nested);
+    assert.isNull(result.targetThread.treeParent);
+    assert.isFalse(result.targetThread.settledBranch);
+    assert.isFalse(result.targetThread.snoozedBranch);
     assert.isUndefined(result.targetThread.delegatedFrom);
     assert.equal(result.targetThread.historyOrigin, "v1_import");
     assert.deepEqual(result.targetThread.linkOrigin, linkOrigin);

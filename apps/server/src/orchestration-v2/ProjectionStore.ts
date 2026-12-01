@@ -430,9 +430,13 @@ export interface ActiveShellIndexEntry extends Pick<
   | "creationSource"
   | "settledOverride"
   | "settledAt"
+  | "settledBranch"
+  | "treeParent"
   | "pinnedAt"
   | "snoozedUntil"
 > {
+  /** Its latest run failed. */
+  readonly failed: boolean;
   /** False only when no run, request, work item, or watch can make the shell live. */
   readonly mayBeLive: boolean;
 }
@@ -1580,6 +1584,14 @@ const linkCardStillAsks = (
   latestUserAuthoredMessageAt === null ||
   !DateTime.isGreaterThan(latestUserAuthoredMessageAt, item.startedAt ?? item.updatedAt);
 
+function threadTreeShellFields(thread: OrchestrationV2AppThread) {
+  return {
+    ...(thread.treeParent == null ? {} : { treeParent: thread.treeParent }),
+    ...(thread.settledBranch ? { settledBranch: true } : {}),
+    ...(thread.snoozedBranch ? { snoozedBranch: true } : {}),
+  };
+}
+
 export function threadShellFromProjection(
   projection: OrchestrationV2ThreadProjection,
 ): OrchestrationV2ThreadShell {
@@ -1742,8 +1754,7 @@ export function threadShellFromProjection(
     autoSettleDisabledAt: projection.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: projection.thread.pinOrderKey ?? null,
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
-    ...(projection.thread.leadAt ? { leadAt: projection.thread.leadAt } : {}),
-    ...(projection.thread.nested ? { nested: true } : {}),
+    ...threadTreeShellFields(projection.thread),
     lastVisitedAt: projection.thread.lastVisitedAt,
     opens: projection.thread.opens ?? null,
     titleRegeneration: projection.thread.titleRegeneration ?? null,
@@ -2014,8 +2025,7 @@ function shellFromState(input: {
     autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: input.state.thread.pinOrderKey ?? null,
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
-    ...(input.state.thread.leadAt ? { leadAt: input.state.thread.leadAt } : {}),
-    ...(input.state.thread.nested ? { nested: true } : {}),
+    ...threadTreeShellFields(input.state.thread),
     lastVisitedAt: input.state.thread.lastVisitedAt,
     opens: input.state.thread.opens ?? null,
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
@@ -7298,8 +7308,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         readonly creation_source: OrchestrationV2ThreadShell["creationSource"];
         readonly settled_override: string | null;
         readonly settled_at: string | null;
+        readonly settled_branch: number | null;
+        readonly tree_parent: string | null;
         readonly pinned_at: string | null;
         readonly snoozed_until: string | null;
+        readonly failed: number | null;
         readonly may_be_live: number;
       }>`
         SELECT
@@ -7312,8 +7325,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           json_extract(t.payload_json, '$.creationSource') AS creation_source,
           json_extract(t.payload_json, '$.settledOverride') AS settled_override,
           json_extract(t.payload_json, '$.settledAt') AS settled_at,
+          json_extract(t.payload_json, '$.settledBranch') AS settled_branch,
+          json_extract(t.payload_json, '$.treeParent') AS tree_parent,
           json_extract(t.payload_json, '$.pinnedAt') AS pinned_at,
           json_extract(t.payload_json, '$.snoozedUntil') AS snoozed_until,
+          (
+            SELECT r.status FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id = t.thread_id ORDER BY r.ordinal DESC LIMIT 1
+          ) = 'failed' AS failed,
           -- A superset of isLiveSubagentShell: the sources of its run status, pending request,
           -- and pending background work.
           (
@@ -7372,8 +7391,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             ? row.settled_override
             : null,
         settledAt: row.settled_at === null ? null : DateTime.makeUnsafe(row.settled_at),
+        settledBranch: row.settled_branch === 1,
+        treeParent: row.tree_parent === null ? null : ThreadId.make(row.tree_parent),
         pinnedAt: row.pinned_at === null ? null : DateTime.makeUnsafe(row.pinned_at),
         snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
+        failed: row.failed === 1,
         mayBeLive: row.may_be_live === 1,
       }));
     }, Effect.mapError(shellSnapshotReadError));

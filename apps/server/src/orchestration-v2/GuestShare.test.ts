@@ -323,6 +323,7 @@ it.effect("brings a settled thread back when its guest sends a request", () =>
       type: "thread.settle",
       commandId: CommandId.make("settle"),
       threadId,
+      withBranch: true,
     });
     assert.equal(
       (yield* projections.getThreadProjection(threadId)).thread.settledOverride,
@@ -339,5 +340,6 @@ it.effect("brings a settled thread back when its guest sends a request", () =>
     const { thread } = yield* projections.getThreadProjection(threadId);
     assert.isNull(thread.settledOverride);
     assert.isNull(thread.settledAt);
+    assert.isFalse(thread.settledBranch);
   }).pipe(Effect.provide(layerTest)),
 );

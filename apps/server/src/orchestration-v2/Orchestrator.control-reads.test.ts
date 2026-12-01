@@ -16,6 +16,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  type ThreadTreeParent,
   TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -374,7 +375,7 @@ it.effect("mark unread leaves a future snooze untouched", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("makes a lead and nests a fork without touching anything else on the thread", () =>
+it.effect("moves a fork within its lineage without touching anything else on the thread", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -398,83 +399,169 @@ it.effect("makes a lead and nests a fork without touching anything else on the t
         .pipe(Effect.as(id));
     };
     const fork = yield* member("fork", { relationshipToParent: "fork" });
-    const agent = yield* member("agent", { relationshipToParent: "subagent" });
+    const agent = yield* member("agent", {
+      relationshipToParent: "subagent",
+      parentThreadId: fork,
+    });
+    const deep = yield* member("deep", { relationshipToParent: "fork", parentThreadId: agent });
+    const other = yield* member("other", { relationshipToParent: "fork" });
     const sideChat = yield* member("side-chat", { relationshipToParent: "fork", sideChat: true });
 
     yield* TestClock.adjust("1 minute");
-    const setAt = yield* DateTime.now;
     let step = 0;
-    const commandId = () => CommandId.make(`tree-${step++}`);
-    const lead = (threadId: ThreadId) =>
-      orchestrator.dispatch({ type: "thread.lead.set", commandId: commandId(), threadId });
-    const nest = (threadId: ThreadId, nested: boolean) =>
+    const move = (threadId: ThreadId, treeParent: ThreadTreeParent | null) =>
       orchestrator.dispatch({
-        type: "thread.nested.set",
-        commandId: commandId(),
+        type: "thread.tree-parent.set",
+        commandId: CommandId.make(`tree-${step++}`),
         threadId,
-        nested,
+        treeParent,
       });
 
-    for (const [run, threadId, leadAt, nested] of [
-      [lead(fork), fork, setAt, undefined],
-      [lead(fork), fork, setAt, undefined],
-      [nest(fork, true), fork, setAt, true],
-      [nest(fork, true), fork, setAt, true],
-      [nest(fork, false), fork, setAt, undefined],
-      [lead(rootId), rootId, DateTime.add(setAt, { milliseconds: 1 }), undefined],
+    for (const [threadId, treeParent] of [
+      [deep, fork],
+      [deep, rootId],
+      [deep, "top-level"],
+      [deep, "top-level"],
+      [deep, agent],
+      [deep, null],
+      [fork, "top-level"],
     ] as const) {
-      const { thread: before } = yield* projections.getThreadProjection(threadId);
+      const before = yield* projections.getThread(threadId);
       const beforeShell = yield* projections.getThreadShell(threadId);
-      const { storedEvents } = yield* run;
+      const { storedEvents } = yield* move(threadId, treeParent);
       assert.deepEqual(
         storedEvents.map((stored) => stored.event.type),
         ["thread.tree-updated"],
       );
       assert.deepEqual(yield* outbox.listByCommandId(storedEvents[0]!.commandId!), []);
-      const { thread: after } = yield* projections.getThreadProjection(threadId);
+      assert.deepEqual(yield* projections.getThread(threadId), { ...before, treeParent });
+      const { treeParent: _, ...restOfShell } = beforeShell!;
       assert.deepEqual(
-        { ...after, leadAt: null, nested: false },
-        {
-          ...before,
-          leadAt: null,
-          nested: false,
-        },
+        yield* projections.getThreadShell(threadId),
+        treeParent === null ? restOfShell : { ...restOfShell, treeParent },
       );
-      const { nested: _nested, ...restOfShell } = beforeShell!;
-      assert.deepEqual((yield* projections.getThreadShell(threadId))!, {
-        ...restOfShell,
-        leadAt,
-        ...(nested ? { nested } : {}),
-      });
     }
 
-    yield* TestClock.adjust("1 minute");
-    yield* lead(fork);
-    const moved = yield* projections.getThreadShell(fork);
-    assert.isTrue(DateTime.isGreaterThan(moved!.leadAt!, setAt));
-
-    yield* TestClock.setTime(DateTime.toEpochMillis(setAt));
-    yield* lead(rootId);
-    const returned = yield* projections.getThreadShell(rootId);
-    assert.isTrue(DateTime.isGreaterThan(returned!.leadAt!, moved!.leadAt!));
-
+    yield* orchestrator.dispatch({
+      type: "thread.archive",
+      commandId: CommandId.make("archive-other"),
+      threadId: other,
+    });
     for (const rejected of [
-      lead(agent),
-      lead(sideChat),
-      nest(rootId, true),
-      nest(agent, true),
-      nest(sideChat, true),
+      move(rootId, "top-level"),
+      move(agent, "top-level"),
+      move(sideChat, "top-level"),
+      move(other, "top-level"),
+      move(deep, deep),
+      move(deep, other),
+      move(fork, deep),
     ]) {
       assert.instanceOf(yield* Effect.flip(rejected), Orchestrator.OrchestratorDispatchError);
     }
-    yield* orchestrator.dispatch({
-      type: "thread.archive",
-      commandId: commandId(),
-      threadId: fork,
-    });
-    for (const rejected of [lead(fork), nest(fork, true)]) {
-      assert.instanceOf(yield* Effect.flip(rejected), Orchestrator.OrchestratorDispatchError);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a settle or snooze takes the branch until it ends, however it ends", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const { threadId } = yield* completeAndSnoozeThread("branch", 60);
+    let step = 0;
+    const run = (
+      type:
+        | "thread.settle"
+        | "thread.snooze"
+        | "thread.unsettle"
+        | "thread.unsnooze"
+        | "thread.pin"
+        | "thread.mark-unread"
+        | "thread.auto-settle"
+        | "message.dispatch",
+      branch: { readonly withBranch?: true } = {},
+    ) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("1 second");
+        const now = yield* DateTime.now;
+        const commandId = CommandId.make(`branch-${step++}`);
+        const base = { commandId, threadId };
+        switch (type) {
+          case "thread.snooze": {
+            const snoozedUntil = DateTime.formatIso(DateTime.add(now, { minutes: 5 }));
+            return yield* orchestrator.dispatch({ ...base, ...branch, type, snoozedUntil });
+          }
+          case "thread.unsettle":
+            return yield* orchestrator.dispatch({ ...base, type, reason: "user" });
+          case "thread.unsnooze":
+            return yield* orchestrator.dispatch({ ...base, type, reason: "user" });
+          case "thread.auto-settle":
+            return yield* orchestrator.dispatch({ ...base, type, snapshotAt: now });
+          case "message.dispatch": {
+            yield* orchestrator.dispatch({
+              ...base,
+              type,
+              messageId: MessageId.make(commandId),
+              text: "More",
+              attachments: [],
+              dispatchMode: { type: "defer_start" },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            const { runs } = yield* projections.getThreadProjection(threadId);
+            return yield* orchestrator.dispatch({
+              type: "run.interrupt",
+              commandId: CommandId.make(`interrupt-${commandId}`),
+              threadId,
+              runId: runs.at(-1)!.id,
+            });
+          }
+          case "thread.settle":
+            return yield* orchestrator.dispatch({ ...base, ...branch, type });
+          default:
+            return yield* orchestrator.dispatch({ ...base, type });
+        }
+      });
+    const branches = Effect.map(projections.getThreadShell(threadId), (shell) => ({
+      settled: shell?.settledBranch === true,
+      snoozed: shell?.snoozedBranch === true,
+    }));
+    const none = { settled: false, snoozed: false };
+
+    for (const end of ["thread.unsettle", "thread.pin", "message.dispatch"] as const) {
+      yield* run("thread.settle", { withBranch: true });
+      assert.deepEqual(yield* branches, { settled: true, snoozed: false }, end);
+      yield* run("thread.settle");
+      assert.deepEqual(yield* branches, { settled: true, snoozed: false }, "settled again");
+      yield* run(end);
+      assert.deepEqual(yield* branches, none, end);
+      yield* run("thread.settle");
+      assert.deepEqual(yield* branches, none, "settled from elsewhere");
+      yield* run("thread.unsettle");
     }
+
+    yield* run("message.dispatch");
+    yield* run("thread.auto-settle");
+    assert.equal((yield* projections.getThread(threadId)).settledOverride, "settled");
+    assert.deepEqual(yield* branches, none, "auto-settle");
+    yield* run("thread.unsettle");
+
+    for (const end of [
+      "thread.unsnooze",
+      "thread.pin",
+      "thread.settle",
+      "thread.snooze",
+      "message.dispatch",
+    ] as const) {
+      yield* run("thread.snooze", { withBranch: true });
+      assert.deepEqual(yield* branches, { settled: false, snoozed: true }, end);
+      yield* run(end);
+      assert.deepEqual(yield* branches, none, end);
+      yield* run("thread.unsettle");
+    }
+
+    yield* run("thread.snooze", { withBranch: true });
+    yield* TestClock.adjust("6 minutes");
+    yield* run("thread.mark-unread");
+    assert.deepEqual(yield* branches, none, "marked unread after it woke");
   }).pipe(Effect.provide(layerTest)),
 );
 

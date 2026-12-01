@@ -484,11 +484,13 @@ describe("optional thread shell fields", () => {
     const opens = { openedAt: 1, score: 1, picks: [{ query: "upl", at: 1 }] };
     expect(decode({ ...shell, opens }).opens).toEqual(opens);
     expect(decode({ ...shell, opens: { openedAt: "2026-10-01", score: 1 } }).opens).toBeNull();
-    expect(decode(shell)).not.toHaveProperty("leadAt");
-    expect(decode(shell)).not.toHaveProperty("nested");
-    const arranged = decode({ ...shell, leadAt: "2026-10-02T00:00:00.000Z", nested: true });
-    expect(DateTime.formatIso(arranged.leadAt!)).toBe("2026-10-02T00:00:00.000Z");
-    expect(arranged.nested).toBe(true);
+    expect(decode(shell)).not.toHaveProperty("treeParent");
+    const arranged = { treeParent: "top-level", settledBranch: true, snoozedBranch: true };
+    expect(decode({ ...shell, ...arranged })).toMatchObject(arranged);
+    // Written by an unreleased version.
+    expect(decode({ ...shell, leadAt: "2026-10-02T00:00:00.000Z", nested: true })).toEqual(
+      decode(shell),
+    );
   });
 });
 

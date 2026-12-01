@@ -39,17 +39,18 @@ function agentThreadMarks(
   for (const thread of threads) {
     const isAgent = thread.lineage.relationshipToParent === "subagent";
     const live = isAgent && isLiveSubagentShell(thread);
-    marks.set(thread.id, `${thread.settledOverride ?? ""}${live ? ":live" : ""}`);
+    const settlement = `${thread.settledOverride ?? ""}${thread.settledBranch ? ":branch" : ""}`;
+    marks.set(thread.id, `${settlement}:${thread.treeParent ?? ""}${live ? ":live" : ""}`);
     newestCreatedMs = Math.max(newestCreatedMs, DateTime.toEpochMillis(thread.createdAt));
   }
   return { marks, newestCreatedMs };
 }
 
 /**
- * Which reads a shell change makes stale. Rows this client holds stay current by themselves, so an
- * open read is stale only when a thread's settlement changes or an old thread arrives or leaves:
- * then agents below it that no shell sent may have opened. A settled read also counts each parent's
- * agents, so it is stale when one stops, starts, or leaves.
+ * Which reads a shell change makes stale. Rows held here stay current, so an open read is stale only
+ * when agents no shell sent may have opened (a thread settled, un-settled, moved, or an old one came),
+ * or a new thread's parent is not held. A settled read also counts each parent's agents, so it is
+ * stale when one stops, starts, or leaves.
  */
 export function staleAgentThreadReads(
   previous: AgentThreadMarks,
@@ -65,6 +66,11 @@ export function staleAgentThreadReads(
     if (prior === undefined) {
       // A thread created since has no agents that a read could have missed.
       open ||= DateTime.toEpochMillis(thread.createdAt) <= previous.newestCreatedMs;
+      const { parentThreadId } = thread.lineage;
+      open ||=
+        thread.lineage.relationshipToParent !== "subagent" &&
+        parentThreadId !== null &&
+        !marks.marks.has(parentThreadId);
       settled ||= !isListedThreadLineage(thread.lineage) && !isLiveSubagentShell(thread);
       continue;
     }
@@ -151,7 +157,8 @@ export function createAgentThreadAtoms<R, ER, E>(
         revisions !== null &&
         (threads !== snapshot.threads || removedAt !== state.removedAt)
       ) {
-        // A settled read counts agents the shell never held, so their removal changes no row here.
+        // What left may be no row here: an agent a settled read counts, or the top of a settled
+        // branch that now lets its agents go.
         const removed = removedAt !== state.removedAt;
         threads = snapshot.threads;
         removedAt = state.removedAt;
@@ -160,7 +167,7 @@ export function createAgentThreadAtoms<R, ER, E>(
         if (stale.settled || removed) {
           lastRevision += 1;
           const reread = { revision: lastRevision, isReread: true };
-          revisions = { open: stale.open ? reread : revisions.open, settled: reread };
+          revisions = { open: stale.open || removed ? reread : revisions.open, settled: reread };
         }
       }
       return revisions;

@@ -14,6 +14,7 @@ import {
   EnvironmentId,
   type ScopedThreadRef,
   ThreadId,
+  type ThreadTreeParent,
   sessionGrantsScope,
 } from "@t3tools/contracts";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
@@ -39,7 +40,7 @@ import { readLocalApi } from "../localApi";
 import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
-  readEnvironmentSupportsThreadTreeIntent,
+  readEnvironmentSupportsThreadTreeParent,
   readEnvironmentThreadRefs,
   readProject,
   readThreadShell,
@@ -56,7 +57,7 @@ import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../threadRoutes";
 import { formatWorktreePathForDisplay, getOrphanedWorktreePathForThread } from "../worktreeCleanup";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-import { useClientSettings } from "./useSettings";
+import { useClientSettings, useThreadsTreeSidebarEnabled } from "./useSettings";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./showThreadUndoNotice";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -132,15 +133,15 @@ export class ThreadAutoSettleOptOutUnsupportedError extends Schema.TaggedError<T
   }
 }
 
-export class ThreadTreeIntentUnsupportedError extends Schema.TaggedError<ThreadTreeIntentUnsupportedError>()(
-  "ThreadTreeIntentUnsupportedError",
+export class ThreadTreeParentUnsupportedError extends Schema.TaggedError<ThreadTreeParentUnsupportedError>()(
+  "ThreadTreeParentUnsupportedError",
   {
     environmentId: EnvironmentId,
     threadId: ThreadId,
   },
 ) {
   override get message(): string {
-    return "This environment's server does not support arranging forks yet. Update the server to use it.";
+    return "This environment's server does not support moving threads in the tree yet. Update the server to use it.";
   }
 }
 
@@ -315,12 +316,15 @@ export function useThreadActions() {
   const setThreadAutoSettleMutation = useOrchestrationCommand(threadEnvironment.setAutoSettle, {
     reportFailure: false,
   });
-  const makeThreadLeadMutation = useOrchestrationCommand(threadEnvironment.makeLead, {
+  const setThreadTreeParentMutation = useOrchestrationCommand(threadEnvironment.setTreeParent, {
     reportFailure: false,
   });
-  const setThreadNestedMutation = useOrchestrationCommand(threadEnvironment.setNested, {
-    reportFailure: false,
-  });
+  const threadsTreeEnabled = useThreadsTreeSidebarEnabled();
+  // In the threads tree, settling or snoozing takes what hangs under the thread along.
+  const takesBranch = (target: ScopedThreadRef) =>
+    threadsTreeEnabled && readEnvironmentSupportsThreadTreeParent(target.environmentId)
+      ? { withBranch: true }
+      : {};
   const reorderPinnedThreadMutation = useOrchestrationCommand(threadEnvironment.reorderPin, {
     reportFailure: false,
   });
@@ -710,31 +714,25 @@ export function useThreadActions() {
     });
   };
 
-  const whenTreeIntentSupported = async <A>(target: ScopedThreadRef, run: () => Promise<A>) =>
-    readEnvironmentSupportsThreadTreeIntent(target.environmentId)
-      ? run()
-      : AsyncResult.failure(
-          Cause.fail(
-            new ThreadTreeIntentUnsupportedError({
-              environmentId: target.environmentId,
-              threadId: target.threadId,
-            }),
-          ),
-        );
-  const makeThreadLead = (target: ScopedThreadRef) =>
-    whenTreeIntentSupported(target, () =>
-      makeThreadLeadMutation({
-        environmentId: target.environmentId,
-        input: { threadId: target.threadId },
-      }),
-    );
-  const setThreadNested = (target: ScopedThreadRef, nested: boolean) =>
-    whenTreeIntentSupported(target, () =>
-      setThreadNestedMutation({
-        environmentId: target.environmentId,
-        input: { threadId: target.threadId, nested },
-      }),
-    );
+  const setThreadTreeParent = async (
+    target: ScopedThreadRef,
+    treeParent: ThreadTreeParent | null,
+  ) => {
+    if (!readEnvironmentSupportsThreadTreeParent(target.environmentId)) {
+      return AsyncResult.failure(
+        Cause.fail(
+          new ThreadTreeParentUnsupportedError({
+            environmentId: target.environmentId,
+            threadId: target.threadId,
+          }),
+        ),
+      );
+    }
+    return setThreadTreeParentMutation({
+      environmentId: target.environmentId,
+      input: { threadId: target.threadId, treeParent },
+    });
+  };
 
   const pinThread = async (target: ScopedThreadRef, opts: { orderKey?: string } = {}) => {
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
@@ -815,7 +813,7 @@ export function useThreadActions() {
     const action = ThreadUndo.begin("settle", scopedThreadKey(target));
     const result = await settleThreadMutation({
       environmentId: target.environmentId,
-      input: { threadId: target.threadId },
+      input: { threadId: target.threadId, ...takesBranch(target) },
     });
     if (result._tag !== "Success") {
       action.finish();
@@ -931,7 +929,7 @@ export function useThreadActions() {
     const action = ThreadUndo.begin("snooze", scopedThreadKey(target));
     const result = await snoozeThreadMutation({
       environmentId: target.environmentId,
-      input: { threadId: target.threadId, snoozedUntil },
+      input: { threadId: target.threadId, snoozedUntil, ...takesBranch(target) },
     });
     if (result._tag !== "Success") {
       action.finish();
@@ -963,7 +961,11 @@ export function useThreadActions() {
           case "snooze":
             return snoozeThreadMutation({
               environmentId: target.environmentId,
-              input: { threadId: target.threadId, snoozedUntil: step.snoozedUntil },
+              input: {
+                threadId: target.threadId,
+                snoozedUntil: step.snoozedUntil,
+                ...(step.withBranch ? { withBranch: true } : {}),
+              },
             });
         }
       },
@@ -1014,8 +1016,7 @@ export function useThreadActions() {
     reorderActiveThread,
     markThreadUnread,
     setThreadAutoSettle,
-    makeThreadLead,
-    setThreadNested,
+    setThreadTreeParent,
     turnThreadIntoProject: (target: ScopedThreadRef) =>
       createProjectFromThread({
         environmentId: target.environmentId,

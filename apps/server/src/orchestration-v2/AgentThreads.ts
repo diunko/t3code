@@ -10,6 +10,7 @@ import {
   isSettledSubagentShell,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { resolveThreadBranch, resolveThreadTreeParent } from "@t3tools/shared/threadTree";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -17,7 +18,14 @@ import type { ActiveShellIndexEntry } from "./ProjectionStore.ts";
 
 type IndexEntry = Pick<
   ActiveShellIndexEntry,
-  "id" | "lineage" | "creationSource" | "settledOverride" | "mayBeLive"
+  | "id"
+  | "lineage"
+  | "creationSource"
+  | "settledOverride"
+  | "settledBranch"
+  | "treeParent"
+  | "failed"
+  | "mayBeLive"
 >;
 
 /** Agents one read sends at most; the most recently updated open ones win. */
@@ -26,7 +34,7 @@ export const MAX_AGENT_THREADS = 300;
 interface AgentThreadSelection {
   /** Agents to send once their shells prove not live. */
   readonly agentIds: ReadonlyArray<ThreadId>;
-  /** Their ancestors that a trimmed shell may lack. */
+  /** The ancestors that a trimmed shell may lack, of these and of the listed threads read for. */
   readonly ancestorIds: ReadonlyArray<ThreadId>;
   /** Per parent, its settled agents that cannot be live. */
   readonly settledCounts: ReadonlyMap<ThreadId, number>;
@@ -36,72 +44,76 @@ const isSubagent = (entry: IndexEntry) => entry.lineage.relationshipToParent ===
 
 function indexAgents(index: ReadonlyArray<IndexEntry>) {
   const byId = new Map(index.map((entry) => [entry.id, entry] as const));
-  const parentOf = (entry: IndexEntry) =>
-    isListedThreadLineage(entry.lineage) || entry.lineage.parentThreadId === null
-      ? undefined
-      : byId.get(entry.lineage.parentThreadId);
-  const isSettled = (thread: IndexEntry) => {
-    const seen = new Set<ThreadId>();
-    for (
-      let current: IndexEntry | undefined = thread;
-      current !== undefined && !seen.has(current.id);
-      current = parentOf(current)
-    ) {
-      if (current.settledOverride !== null) return current.settledOverride === "settled";
-      seen.add(current.id);
-    }
-    return false;
-  };
+  const find = (threadId: ThreadId) => byId.get(threadId);
+  const parentOf = (entry: IndexEntry) => resolveThreadTreeParent(entry, find);
+  /** The settled thread that takes this one along. */
+  const settledTopOf = (entry: IndexEntry) =>
+    resolveThreadBranch(entry, parentOf, () => false)?.top ?? null;
   return {
-    parentOf,
-    /** Clients hang an agent whose parent is gone on its root; without one it has no row. */
-    hasPlace: (entry: IndexEntry) =>
-      parentOf(entry) !== undefined || byId.has(entry.lineage.rootThreadId),
-    isSettledAgent: (agent: IndexEntry) => {
-      const parent = parentOf(agent);
-      return isSettledSubagentShell(agent, parent !== undefined && isSettled(parent));
+    /** A finished agent with nothing left to hang on has no row. */
+    hasPlace: (entry: IndexEntry) => parentOf(entry) !== null,
+    settledTopOf,
+    isSettledAgent: (agent: IndexEntry) =>
+      isSettledSubagentShell(agent, {
+        inSettledBranch: settledTopOf(agent) !== null,
+        failed: agent.failed,
+      }),
+    /** Every position is an ancestor in the lineage, so moved threads need no walk of their own. */
+    ancestorIdsOf: (entries: ReadonlyArray<IndexEntry>, sentIds: ReadonlySet<ThreadId>) => {
+      const ancestorIds = new Set<ThreadId>();
+      for (const entry of entries) {
+        for (
+          let parent = resolveThreadTreeParent(entry, find, null);
+          parent !== null && !ancestorIds.has(parent.id) && !sentIds.has(parent.id);
+          parent = resolveThreadTreeParent(parent, find, null)
+        ) {
+          // A listed thread that is not settled is in every shell, and has its ancestors read too.
+          if (isListedThreadLineage(parent.lineage) && parent.settledOverride !== "settled") break;
+          ancestorIds.add(parent.id);
+        }
+      }
+      return [...ancestorIds];
     },
   };
 }
 
 /** `index` is in update order, oldest first, as the store lists it. */
 export function selectOpenAgentThreads(index: ReadonlyArray<IndexEntry>): AgentThreadSelection {
-  const { parentOf, hasPlace, isSettledAgent } = indexAgents(index);
+  const { ancestorIdsOf, hasPlace, isSettledAgent } = indexAgents(index);
   const agents = index
     .filter((entry) => isSubagent(entry) && hasPlace(entry) && !isSettledAgent(entry))
     .slice(-MAX_AGENT_THREADS);
   const agentIds = new Set(agents.map((entry) => entry.id));
-  const ancestorIds = new Set<ThreadId>();
-  for (const agent of agents) {
-    for (
-      let parent = parentOf(agent);
-      parent !== undefined && !ancestorIds.has(parent.id) && !agentIds.has(parent.id);
-      parent = parentOf(parent)
-    ) {
-      // A listed thread that is not settled is in every shell.
-      if (isListedThreadLineage(parent.lineage) && parent.settledOverride !== "settled") break;
-      ancestorIds.add(parent.id);
-    }
-  }
-  return { agentIds: [...agentIds], ancestorIds: [...ancestorIds], settledCounts: new Map() };
+  const unsettled = index.filter(
+    (entry) => !isSubagent(entry) && entry.settledOverride !== "settled",
+  );
+  return {
+    agentIds: [...agentIds],
+    ancestorIds: ancestorIdsOf([...agents, ...unsettled], agentIds),
+    settledCounts: new Map(),
+  };
 }
 
 /**
  * Walks down from every unsettled thread and the named ones, most recently updated first, through
- * the agents it takes, so the agents of one that is not sent are not sent either.
+ * the agents it takes, so the agents of one that is not sent are not sent either. A thread in a
+ * settled branch counts as that branch's top.
  */
 export function selectSettledAgentThreads(
   index: ReadonlyArray<IndexEntry>,
   query: { readonly threadIds: ReadonlyArray<ThreadId>; readonly perParent: number },
 ): AgentThreadSelection {
-  const { isSettledAgent } = indexAgents(index);
+  const { ancestorIdsOf, isSettledAgent, settledTopOf } = indexAgents(index);
   const named = new Set(query.threadIds);
   const childrenOf = new Map<ThreadId, IndexEntry[]>();
   const parents: IndexEntry[] = [];
   for (const entry of index) {
     const parentId = entry.lineage.parentThreadId;
     if (isListedThreadLineage(entry.lineage)) {
-      if (entry.settledOverride !== "settled" || named.has(entry.id)) parents.push(entry);
+      const top = entry.settledOverride === "settled" ? entry : settledTopOf(entry);
+      if (top === null || named.has(top.id) || !isListedThreadLineage(top.lineage)) {
+        parents.push(entry);
+      }
     } else if (parentId !== null) {
       const siblings = childrenOf.get(parentId);
       if (siblings) siblings.push(entry);
@@ -129,7 +141,15 @@ export function selectSettledAgentThreads(
     for (const child of taken) agentIds.push(child.id);
     parents.push(...taken);
   }
-  return { agentIds, ancestorIds: [], settledCounts };
+  const sentIds = new Set(agentIds);
+  return {
+    agentIds,
+    ancestorIds: ancestorIdsOf(
+      index.filter((entry) => named.has(entry.id)),
+      sentIds,
+    ),
+    settledCounts,
+  };
 }
 
 /** Finished agents for a client's thread tree, read and decoded like `loadShellSnapshotParts`. */

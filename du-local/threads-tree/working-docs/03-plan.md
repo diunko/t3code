@@ -6,7 +6,15 @@
 |---|---|---|
 | Display: rows, marks, project grouping, toggle | `97871cd88c` to `25b8b30dcd` | Keep |
 | Agents, Settled as a mirror, ghosts for agents | `8090edf722`, `6d31ec9504`, `217c55d541` | Keep, simplify the rules |
-| Lead and nest | `1f75e48255`, `53fa751bd1` (not pushed) | Replace |
+| Lead and nest | `1f75e48255`, `53fa751bd1` (not pushed) | Replaced by the outline |
+| The outline (A) | `feat: threads tree as an outline` | Built, not reviewed |
+
+**Seen working:** a render of the sidebar with made-up threads, dark and light, moved and settled through
+its right-click menu. The dev data, read from a copy: the old lead and nest rows and events load, and
+all active forks with settled ancestors show under them.
+
+**Left from lead and nest:** nothing but the `thread.tree-updated` event, which moves now use. Stored
+`leadAt` and `nested` are unknown fields and dropped when read.
 
 ## A. The outline
 
@@ -26,8 +34,7 @@
    thread that should show has exactly one row, ghosts chain to the top level, nothing moves on activity.
 7. **User docs:** `docs/user/thread-sidebar.md`.
 
-Then an independent review, and a look on the real dev threads. Afterwards set "Harbor Lights … compacted"
-back: a test left choices on both Harbor Lights threads.
+Then an independent review, and a look on the real dev threads.
 
 ## B. What agents read
 
@@ -49,6 +56,10 @@ app.
 
 ## Known gaps
 
+- Archiving the top of a settled branch lets its forks go: they return to the active tree.
+- A fork between a thread and its root that is archived doesn't hold its level: the thread goes to the
+  root's level, not to the next ancestor's, unless this client still holds the archived one.
+
 - After a reload while the newest thread is archived, unarchiving it doesn't refetch its agents until
   another settlement change or a reconnect.
 - A failed agent read isn't retried until the next change or reconnect.
@@ -58,7 +69,9 @@ app.
 ## Facts worth keeping
 
 - The sidebar list isn't virtualized: one pure memoized pass, and unchanged rows must not re-render.
-- `thread.auto-settle` is a separate command from `thread.settle`.
+- `thread.auto-settle` is a separate command from `thread.settle`, but ends in the same code.
+- The branch fields mean something only while the thread is settled or snoozed, so a path that forgot to
+  clear one could not hide anything.
 - Six active forks in the dev data have a settled ancestor; they must stay visible.
 - Agent rows are "unlisted" (`threadFamilies.unlistedThreadsAtom`): point reads find them; lists, counts,
   pickers, notifications and caches don't.

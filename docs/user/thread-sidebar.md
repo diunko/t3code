@@ -161,34 +161,34 @@ cannot drag threads, and the Working section is off. Each device keeps its own c
 
 ### See threads as a tree (beta)
 
-Turn on **Settings → Labs → Threads tree** on web and desktop to list each thread with its forks, its
-subagents, and its side chats, grouped by project. Forks sit one step under the first thread of their
-family, and subagents and side chats under the thread that started them. Projects and families that
-need you come first. A mark before each title shows the thread's state: hover it to read which.
+Turn on **Settings → Labs → Threads tree** on web and desktop to see your threads as an outline, grouped
+by project. Every fork, subagent, and side chat sits under the thread it came from, at any depth. Projects
+and threads that need you come first. A mark before each title shows the thread's state: hover it to read
+which.
 
-The active list, Working, and Settled each show the same tree, so one family can be in several
-places. When a subagent, side chat, or nested fork is in another section than its parent, the parent's
-name shows above it as a dim line; select it to open the parent.
+The active list, Working, and Settled each show the same outline. When a thread is in another section than
+its parent, or the parent is pinned or snoozed, the parent's name holds its place as a dim line; select it
+to open the parent.
 
-- A fork or subagent that starts working moves to Working and comes back when it is done.
-- A subagent that another thread delegated a task to stays in the active list until you settle it or
-  it settles automatically. A subagent that the agent started by itself goes to Settled when it
-  finishes.
-- Settling a thread takes its subagents and side chats along, and un-settling it brings them back. Its
-  forks stay. A subagent that works or needs you still shows.
-- Un-settle a subagent to keep it in the active list, even while its parent is settled.
-- A pinned thread stays on top. Its subagents and side chats stay in the list below, under its name.
+Threads stay where they are until you move them. Use a fork's menu in the sidebar or its header:
 
-To change how a family is arranged, use a thread's menu in the sidebar or its header:
+- **Outdent** moves it one level left, right after the thread it was under, with everything under it. Use
+  it for follow-up work that is no longer a side experiment.
+- **Indent** moves it one level back, at most to the thread it came from.
 
-- **Make lead** puts a thread at the top of its family, and the previous lead one step under it. Choose
-  it on the original thread to put that back. While the lead is settled, another thread stands in.
-- **Nest under parent** moves a fork under the thread it was forked from, and **Unnest** moves it back
-  under the lead. A nested fork stays in the same section as its parent, so it goes to Settled with it.
-  It shows in the active list when it needs you, failed, woke from a snooze, or has a result you
-  have not read.
+Settling or snoozing a thread in the tree takes everything under it along, and un-settling or waking it
+brings everything back. To keep a fork while you put its parent away, outdent it first.
 
-Every device connected to the same server sees these choices. They need a server that supports them.
+- What works or needs you, and forks and side chats with a result that came after you settled, still show.
+- Un-settle a thread to keep it in the active list, even while the thread above it is settled.
+- Threads that settled automatically, or that you settled in another sidebar or on mobile, go alone.
+
+Subagents that another thread delegated a task to stay in the active list until you settle them or they
+settle automatically. Subagents that the agent started by itself go to Settled when they finish. A thread
+or subagent that starts working moves to Working and comes back when it is done.
+
+Every device connected to the same server sees these moves and settles. They need a server that supports
+them.
 
 Settled shows the newest few subagents of each thread. Select **more** to load the rest. Finished
 subagents need a server that supports this; with an older one, only running ones show.

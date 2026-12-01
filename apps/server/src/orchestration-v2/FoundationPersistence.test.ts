@@ -1488,7 +1488,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
             threadId: parentThreadId,
             providerInstanceId,
             occurredAt: now,
-            payload: { ...parentThread, leadAt: now, nested: true },
+            payload: { ...parentThread, treeParent: "top-level", settledBranch: true },
           },
           {
             id: EventId.make("event:foundation-cross-thread:result-transfer"),
@@ -1535,10 +1535,23 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
           [childProviderThreadId],
         );
         assert.equal(child.thread.activeProviderThreadId, childProviderThreadId);
-        assert.deepEqual(parent.thread.leadAt, now);
-        assert.isTrue(parent.thread.nested);
+        assert.equal(parent.thread.treeParent, "top-level");
+        assert.isTrue(parent.thread.settledBranch);
+        assert.notProperty(parent.thread, "leadAt");
       });
 
+      yield* assertCrossThreadProjection;
+      // Fields an unreleased version wrote.
+      yield* sql`
+        UPDATE orchestration_events
+        SET payload_json = json_set(payload_json, '$.leadAt', '2026-12-01T00:00:00.000Z', '$.nested', json('true'))
+        WHERE event_type = 'thread.tree-updated'
+      `;
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.leadAt', '2026-12-01T00:00:00.000Z', '$.nested', json('true'))
+        WHERE thread_id = ${parentThreadId}
+      `;
       yield* assertCrossThreadProjection;
       assert.isTrue((yield* maintenance.verify).valid);
       yield* sql`

@@ -1,5 +1,5 @@
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
+import { effectiveSnoozed, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import {
   resolveSettledThreadTimestamp,
   resolveThreadActivityTimestamp,
@@ -12,7 +12,9 @@ import {
   type EnvironmentId,
   type ScopedThreadRef,
   type ThreadId,
+  type ThreadTreeParent,
 } from "@t3tools/contracts";
+import { resolveThreadBranch, resolveThreadTreeParent } from "@t3tools/shared/threadTree";
 
 import type { SidebarThreadSummary } from "../types";
 import {
@@ -60,8 +62,6 @@ const STATUS_MARK: Record<Exclude<SidebarThreadStatus, "ready">, SidebarTreeMark
   waiting: "waiting",
 };
 
-const MAX_DEPTH = 3;
-
 /** A subagent's result goes to its parent, so it is never fresh for the user. */
 export function resolveSidebarTreeMark(input: {
   readonly kind: SidebarTreeKind | null;
@@ -99,7 +99,7 @@ export function sidebarTreeKind(
   return thread.lineage.relationshipToParent === "fork" ? "fork" : null;
 }
 
-/** Subagents and side chats sit under their own parent, not under the family's lead. */
+/** Subagents and side chats stay under their parent; the user cannot move them. */
 export function followsSidebarTreeParent(kind: SidebarTreeKind | null): boolean {
   return kind === "subagent" || kind === "side-chat";
 }
@@ -112,70 +112,95 @@ export function canSettleSidebarTreeRow(
   return kind !== "subagent" || !isLiveSubagentShell(thread.source);
 }
 
-function parentKeyOf(thread: TreeThread, delegatedUnderParent: ReadonlySet<string>): string | null {
-  if (
-    thread.delegatedFrom != null &&
-    isListedThreadLineage(thread.lineage) &&
-    sidebarTreeKind(thread, delegatedUnderParent) === "subagent"
-  ) {
-    return keyIn(thread.delegatedFrom.environmentId, thread.delegatedFrom.threadId);
-  }
-  const { parentThreadId } = thread.lineage;
-  return parentThreadId === null ? null : keyIn(thread.environmentId, parentThreadId);
-}
+type FindThread<T> = (ref: ScopedThreadRef) => T | null | undefined;
 
-function familyKeyOf(thread: TreeThread): string {
-  return keyIn(thread.environmentId, thread.lineage.rootThreadId);
-}
-
-/** The thread the user made lead last; the server stamps each choice after the family's others. */
-function latestLead<T extends TreeThread>(left: T | null, right: T): T | null {
-  if (right.leadAt == null) return left;
-  if (left?.leadAt == null) return right;
-  const order = right.leadAt.localeCompare(left.leadAt) || right.id.localeCompare(left.id);
-  return order > 0 ? right : left;
-}
-
-export interface SidebarTreeActions {
-  readonly makeLead: boolean;
-  readonly nest: boolean;
-  readonly unnest: boolean;
-}
-
-/**
- * What the user can change about a thread's place in its family. Nesting a lead would not show
- * until it stops leading, so a lead offers neither direction.
- */
-export function resolveSidebarTreeActions<T extends TreeThread>(input: {
-  readonly thread: T;
-  readonly threads: readonly T[];
-  readonly hasThread: (ref: ScopedThreadRef) => boolean;
-  readonly delegatedUnderParent: ReadonlySet<string>;
-}): SidebarTreeActions {
-  const { thread, delegatedUnderParent } = input;
-  const kind = sidebarTreeKind(thread, delegatedUnderParent);
-  if (followsSidebarTreeParent(kind)) return { makeLead: false, nest: false, unnest: false };
-  const family = input.threads.filter(
-    (candidate) =>
-      familyKeyOf(candidate) === familyKeyOf(thread) &&
-      candidate.archivedAt === null &&
-      !followsSidebarTreeParent(sidebarTreeKind(candidate, delegatedUnderParent)),
-  );
-  const lead = family.reduce<T | null>(latestLead, null);
-  const isLead =
-    lead === null ? thread.id === thread.lineage.rootThreadId : keyOf(lead) === keyOf(thread);
-  const { parentThreadId } = thread.lineage;
-  const isNested = thread.nested === true;
-  return {
-    makeLead: !isLead && family.length > 1,
-    nest:
-      kind === "fork" &&
-      !isLead &&
-      !isNested &&
-      parentThreadId !== null &&
-      input.hasThread(scopeThreadRef(thread.environmentId, parentThreadId)),
-    unnest: kind === "fork" && !isLead && isNested,
+/** Each thread's place in the outline. A lineage cycle ends at one of its threads. */
+function makeTreePositions<T extends TreeThread>(
+  find: FindThread<T>,
+  delegatedUnderParent: ReadonlySet<string>,
+) {
+  const resolve = (thread: T, treeParent: ThreadTreeParent | null): T | null => {
+    const { delegatedFrom } = thread;
+    if (
+      delegatedFrom != null &&
+      isListedThreadLineage(thread.lineage) &&
+      sidebarTreeKind(thread, delegatedUnderParent) === "subagent"
+    ) {
+      const parent = find(scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId));
+      return parent == null || parent.archivedAt !== null ? null : parent;
+    }
+    return resolveThreadTreeParent(
+      thread,
+      (threadId) => find(scopeThreadRef(thread.environmentId, threadId)) ?? undefined,
+      treeParent,
+    );
   };
+  const parents = new Map<T, T | null>();
+  const parentOf = (thread: T): T | null => {
+    const known = parents.get(thread);
+    if (known !== undefined) return known;
+    parents.set(thread, null);
+    const parent = resolve(thread, thread.treeParent ?? null);
+    for (let above = parent; above !== null; above = parentOf(above)) {
+      if (above === thread) return null;
+    }
+    parents.set(thread, parent);
+    return parent;
+  };
+  const originOf = (thread: T) => resolve(thread, null);
+  return {
+    parentOf,
+    originOf,
+    /** The thread beside a moved one, that it hung under directly or further down. */
+    outdentedFrom: (thread: T): T | null => {
+      const parent = parentOf(thread);
+      let level = thread.treeParent == null ? null : originOf(thread);
+      if (level === parent) return null;
+      while (level !== null && parentOf(level) !== parent) level = parentOf(level);
+      return level === thread ? null : level;
+    },
+  };
+}
+
+/** The positions Outdent and Indent give a thread; left out where it cannot move that way. */
+export interface SidebarTreeActions {
+  readonly outdent?: ThreadTreeParent;
+  readonly indent?: ThreadTreeParent | null;
+}
+
+export function resolveSidebarTreeActions<T extends TreeThread>(
+  thread: T,
+  find: FindThread<T>,
+  delegatedUnderParent: ReadonlySet<string>,
+): SidebarTreeActions {
+  if (sidebarTreeKind(thread, delegatedUnderParent) !== "fork") return {};
+  const { parentOf, originOf, outdentedFrom } = makeTreePositions(find, delegatedUnderParent);
+  const isLocal = ({ environmentId }: T) => environmentId === thread.environmentId;
+  const parent = parentOf(thread);
+  const above = parent === null ? null : parentOf(parent);
+  const origin = originOf(thread);
+  const beside = outdentedFrom(thread);
+  return {
+    ...(parent !== null && (above === null || isLocal(above))
+      ? { outdent: above === null ? "top-level" : above.id }
+      : {}),
+    ...(thread.treeParent != null && origin !== null && origin !== parent
+      ? { indent: beside === null || beside === origin || !isLocal(beside) ? null : beside.id }
+      : {}),
+  };
+}
+
+/** Whether a thread hangs under another one, at any depth. */
+export function isUnderSidebarTreeThread<T extends TreeThread>(
+  thread: T,
+  topKey: string,
+  find: FindThread<T>,
+  delegatedUnderParent: ReadonlySet<string>,
+): boolean {
+  const { parentOf } = makeTreePositions(find, delegatedUnderParent);
+  let above = parentOf(thread);
+  while (above !== null && keyOf(above) !== topKey) above = parentOf(above);
+  return above !== null;
 }
 
 /** The row standing for an open thread: its own, or that of its nearest ancestor with one. */
@@ -186,42 +211,33 @@ export function resolveSidebarTreeRowKey(input: {
   readonly delegatedUnderParent: ReadonlySet<string>;
 }): string | null {
   const { threadKey, threads, rowKeys, delegatedUnderParent } = input;
-  if (rowKeys.has(threadKey)) return threadKey;
   const threadByKey = new Map(threads.map((thread) => [keyOf(thread), thread] as const));
-  const seen = new Set<string>();
-  let key: string | null = threadKey;
-  while (key !== null && !seen.has(key)) {
-    if (rowKeys.has(key)) return key;
-    seen.add(key);
-    const thread = threadByKey.get(key);
-    if (
-      thread === undefined ||
-      !followsSidebarTreeParent(sidebarTreeKind(thread, delegatedUnderParent))
-    ) {
-      return null;
-    }
-    key = parentKeyOf(thread, delegatedUnderParent);
+  const { parentOf } = makeTreePositions(
+    (ref) => threadByKey.get(scopedThreadKey(ref)),
+    delegatedUnderParent,
+  );
+  let thread = threadByKey.get(threadKey) ?? null;
+  while (thread !== null && !rowKeys.has(keyOf(thread))) {
+    const isMember = followsSidebarTreeParent(sidebarTreeKind(thread, delegatedUnderParent));
+    thread = isMember ? parentOf(thread) : null;
   }
-  return null;
+  return thread === null ? null : keyOf(thread);
 }
 
 export type SidebarTreeSection = "active" | "working" | "settled";
 
-/** Where a listed thread is. "settled" includes the threads its shelf does not show yet. */
+/** Where a thread belongs by itself. "settled" includes the threads its shelf does not show yet. */
 export type SidebarTreePlace = SidebarTreeSection | "pinned" | "snoozed";
-
-const SECTIONS: ReadonlyArray<SidebarTreeSection> = ["active", "working", "settled"];
 
 export interface SidebarTreeRow<T> {
   readonly type: "thread";
   readonly key: string;
   readonly thread: T;
   readonly kind: SidebarTreeKind | null;
-  /** Indent steps, capped at 3. */
   readonly depth: number;
-  /** The id of the row this one sits under; null for a family's lead. */
+  /** The id of the row this one sits under; null at the top level. */
   readonly parentKey: string | null;
-  /** A parent whose own place is elsewhere: a dim line that is not counted. */
+  /** A ghost: a dim line, not counted, that holds the place of a parent in another section. */
   readonly isContext: boolean;
 }
 
@@ -285,210 +301,37 @@ interface TreeNode<T> {
   readonly kind: SidebarTreeKind | null;
   readonly isContext: boolean;
   readonly children: Array<TreeNode<T>>;
+  /** Its own, then its branch's once measured; a ghost has none of its own. */
+  urgency: Urgency;
 }
 
-function holdsFork(node: TreeNode<unknown>): boolean {
-  return node.children.some((child) => child.kind === "fork" || holdsFork(child));
+/** Such an agent is never behind "N more". */
+function holdsOthers(node: TreeNode<unknown>): boolean {
+  return node.children.some((child) => child.kind !== "subagent" || holdsOthers(child));
 }
 
-/** The user's lead, else the root, while it shows here; otherwise the most recently active thread. */
-function pickLead<T extends TreeThread>(
-  family: ReadonlyArray<TreeNode<T>>,
-  chosenKey: string | undefined,
-  byRecency: (left: TreeNode<T>, right: TreeNode<T>) => number,
-): TreeNode<T> {
-  return (
-    family.find(({ key }) => key === chosenKey) ??
-    family.find(({ thread }) => thread.id === thread.lineage.rootThreadId) ??
-    family.toSorted(
-      (left, right) => Number(left.isContext) - Number(right.isContext) || byRecency(left, right),
-    )[0]!
-  );
-}
-
-/** Places the agents, side chats and nested forks among the rest, for one build of the tree. */
-function makeTreePlacement<T extends TreeThread>(input: {
-  readonly sections: Readonly<Record<SidebarTreeSection, readonly T[]>>;
-  readonly places: ReadonlyMap<string, SidebarTreePlace>;
-  readonly threads: readonly T[];
-  readonly delegatedUnderParent: ReadonlySet<string>;
-  readonly agentEnvironmentIds: ReadonlySet<EnvironmentId>;
-  readonly workingShelfEnabled: boolean;
-  readonly markOf: (thread: T) => SidebarTreeMark;
-}) {
-  const { places, delegatedUnderParent } = input;
-  const threadByKey = new Map(input.threads.map((thread) => [keyOf(thread), thread] as const));
-  const kindOf = (thread: T) => sidebarTreeKind(thread, delegatedUnderParent);
-  const isMember = (thread: T) => followsSidebarTreeParent(kindOf(thread));
-  // Without its finished siblings, an idle agent would show by the accident of who holds it.
-  const isSkipped = (thread: T) =>
-    !input.agentEnvironmentIds.has(thread.environmentId) &&
-    kindOf(thread) === "subagent" &&
-    !isLiveSubagentShell(thread.source);
-
-  const leads = new Map<string, T>();
-  for (const thread of input.threads) {
-    if (thread.leadAt == null || isMember(thread) || !places.has(keyOf(thread))) continue;
-    const familyKey = familyKeyOf(thread);
-    leads.set(familyKey, latestLead(leads.get(familyKey) ?? null, thread) ?? thread);
-  }
-  const leadKeyOf = (thread: T): string | undefined => {
-    const lead = leads.get(familyKeyOf(thread));
-    return lead === undefined ? undefined : keyOf(lead);
-  };
-
-  /** The nearest held thread above, past skipped agents; a member whose parent is gone has its root. */
-  const memberParentOf = (member: T): T | null => {
-    const seen = new Set<string>([keyOf(member)]);
-    let key = parentKeyOf(member, delegatedUnderParent);
-    while (key !== null && !seen.has(key)) {
-      seen.add(key);
-      const parent = threadByKey.get(key);
-      if (parent === undefined) key = keyIn(member.environmentId, member.lineage.rootThreadId);
-      else if (isSkipped(parent)) key = parentKeyOf(parent, delegatedUnderParent);
-      else return parent;
-    }
-    return null;
-  };
-
-  // Each walk up marks a thread before it resolves, so a cycle ends at the mark.
-  const ancestors = new Map<string, T | null>();
-  const listedAncestorOf = (member: T): T | null => {
-    const key = keyOf(member);
-    const known = ancestors.get(key);
-    if (known !== undefined) return known;
-    ancestors.set(key, null);
-    const parent = memberParentOf(member);
-    const ancestor = parent === null || !isMember(parent) ? parent : listedAncestorOf(parent);
-    ancestors.set(key, ancestor);
-    return ancestor;
-  };
-
-  /** The parent a fork is nested under; null while it leads, or when its parent has no place here. */
-  const nestParents = new Map<string, T | null>();
-  const resolving = new Set<string>();
-  const nestParentOf = (fork: T): T | null => {
-    const key = keyOf(fork);
-    if (fork.nested !== true || kindOf(fork) !== "fork" || leadKeyOf(fork) === key) return null;
-    const known = nestParents.get(key);
-    if (known !== undefined) return known;
-    resolving.add(key);
-    let parent = threadByKey.get(parentKeyOf(fork, delegatedUnderParent) ?? "") ?? null;
-    if (parent !== null && isSkipped(parent)) parent = memberParentOf(parent);
-    const listed = parent !== null && isMember(parent) ? listedAncestorOf(parent) : parent;
-    if (listed === null || !places.has(keyOf(listed)) || resolving.has(keyOf(listed))) {
-      parent = null;
-    } else {
-      nestParentOf(listed);
-    }
-    resolving.delete(key);
-    nestParents.set(key, parent);
-    return parent;
-  };
-  const parentOf = (thread: T) =>
-    isMember(thread) ? memberParentOf(thread) : nestParentOf(thread);
-
-  const settled = new Map<string, boolean>();
-  const isSettled = (thread: T): boolean => {
-    if (thread.settledOverride !== null) return thread.settledOverride === "settled";
-    if (!isMember(thread)) return nestParentOf(thread) !== null && sectionOf(thread) === "settled";
-    const key = keyOf(thread);
-    const known = settled.get(key);
-    if (known !== undefined) return known;
-    settled.set(key, false);
-    const parent = memberParentOf(thread);
-    const isParentSettled = parent !== null && isSettled(parent);
-    settled.set(key, isParentSettled);
-    return isParentSettled;
-  };
-
-  const memberSections = new Map<string, SidebarTreeSection | null>();
-  for (const section of SECTIONS) {
-    for (const thread of input.sections[section]) {
-      if (nestParentOf(thread) === null) memberSections.set(keyOf(thread), section);
-    }
-  }
-  const sectionOf = (thread: T): SidebarTreeSection | null => {
-    const key = keyOf(thread);
-    const known = memberSections.get(key);
-    if (known !== undefined) return known;
-    if (!isMember(thread)) {
-      const place = places.get(key) ?? "snoozed";
-      if (place === "snoozed") return null;
-      const parent = nestParentOf(thread);
-      const section =
-        parent === null || place === "pinned" || place === "settled"
-          ? place
-          : resolveNestedSection(thread, parent, place);
-      const shown = section === "pinned" ? "active" : section;
-      memberSections.set(key, shown);
-      return shown;
-    }
-    memberSections.set(key, null);
-    const section = resolveMemberSection(thread);
-    memberSections.set(key, section);
-    return section;
-  };
-  /** A nested fork stays with its parent, unless it would hide what the user has to see. */
-  const resolveNestedSection = (
-    fork: T,
-    parent: T,
-    place: "active" | "working",
-  ): SidebarTreeSection => {
-    const mark = input.markOf(fork);
-    if (isSidebarTreeMarkProminent(mark) || mark === "woke") return "active";
-    if (isSettled(parent)) {
-      if (place === "working" || mark === "working" || isLiveSubagentShell(fork.source)) {
-        return place;
-      }
-      return fork.settledOverride === "active" ? "active" : "settled";
-    }
-    const section = sectionOf(parent);
-    // A snoozed parent and a finished agent have no section the fork could share.
-    return section === null || section === "settled" ? place : section;
-  };
-  const resolveMemberSection = (member: T): SidebarTreeSection | null => {
-    const parent = memberParentOf(member);
-    const ancestor = listedAncestorOf(member);
-    const place = ancestor === null ? undefined : places.get(keyOf(ancestor));
-    if (parent === null || place === undefined || isSkipped(member)) return null;
-    const isAgent = kindOf(member) === "subagent";
-    const isParentSettled = isSettled(parent);
-    if (isAgent || isParentSettled) {
-      const status = resolveSidebarThreadStatus(member);
-      if (status === "approval" || status === "input" || status === "request") return "active";
-      if (isLiveSubagentShell(member.source)) {
-        return input.workingShelfEnabled ? "working" : "active";
-      }
-    }
-    if (place === "snoozed") return null;
-    if (isAgent) {
-      return isSettledSubagentShell(
-        { creationSource: member.source.creationSource, settledOverride: member.settledOverride },
-        isParentSettled,
-      )
-        ? "settled"
-        : "active";
-    }
-    if (isParentSettled) return member.settledOverride === "active" ? "active" : "settled";
-    return sectionOf(parent);
-  };
-
-  return { isMember, parentOf, nestParentOf, listedAncestorOf, sectionOf, leadKeyOf };
-}
+/** With these a thread keeps its section although its branch is settled or snoozed. */
+const STANDS_OUT: ReadonlySet<SidebarTreeMark> = new Set([
+  "question",
+  "approval",
+  "failed",
+  "woke",
+  "working",
+]);
 
 /**
- * Each section's threads as project → family → rows. `sections` holds the threads whose section is
- * decided, settled side chats included, except that a nested fork shows with its parent; `members`
- * are the other agents and side chats, left out when their listed ancestor is not in `places`. A
- * member or nested fork brings its parent as context, another fork never.
+ * Each section's threads as project → outline. A thread hangs under its tree parent in every section,
+ * with a ghost for each ancestor whose row is elsewhere.
  */
 export function buildSidebarTree<TGroup extends TreeGroup, T extends TreeThread>(input: {
-  readonly sections: Readonly<Record<SidebarTreeSection, readonly T[]>>;
-  readonly places: ReadonlyMap<string, SidebarTreePlace>;
-  readonly members: readonly T[];
-  /** Every known thread, to walk ancestors that have no row. */
+  /** Every known thread. */
   readonly threads: readonly T[];
+  /** The places of the listed threads and parked side chats in scope. */
+  readonly places: ReadonlyMap<string, SidebarTreePlace>;
+  /** The settled ones that their shelf shows. */
+  readonly shownSettled: ReadonlySet<string>;
+  readonly openThreadKey: string | null;
+  readonly scopedProjectKeys: ReadonlySet<string> | null;
   readonly groups: readonly TGroup[];
   readonly delegatedUnderParent: ReadonlySet<string>;
   /** Environments that serve finished agents; agents of the others show only while live. */
@@ -503,7 +346,19 @@ export function buildSidebarTree<TGroup extends TreeGroup, T extends TreeThread>
   readonly now: string;
 }): Record<SidebarTreeSection, Array<SidebarTreeProject<TGroup, T>>> {
   const { places, localLastVisitedAtById, now } = input;
+  const threadByKey = new Map(input.threads.map((thread) => [keyOf(thread), thread] as const));
   const kindOf = (thread: T) => sidebarTreeKind(thread, input.delegatedUnderParent);
+  const isMember = (thread: T) => followsSidebarTreeParent(kindOf(thread));
+  const { parentOf, outdentedFrom } = makeTreePositions<T>(
+    (ref) => threadByKey.get(scopedThreadKey(ref)),
+    input.delegatedUnderParent,
+  );
+  const branchOf = (thread: T) =>
+    resolveThreadBranch(
+      thread,
+      parentOf,
+      (top) => top.snoozedBranch === true && effectiveSnoozed(top, { now }),
+    );
 
   const groupByProject = new Map<string, TGroup>();
   for (const group of input.groups) {
@@ -538,159 +393,181 @@ export function buildSidebarTree<TGroup extends TreeGroup, T extends TreeThread>
     urgencyByKey.set(key, urgency);
     return urgency;
   };
-  const { isMember, parentOf, nestParentOf, listedAncestorOf, sectionOf, leadKeyOf } =
-    makeTreePlacement({
-      ...input,
-      markOf: (thread) => urgencyOf(thread).mark,
-    });
   const settledUrgencyOf = (thread: T): Urgency => ({
     rank: NO_URGENCY.rank,
     activityMs: firstValidTimestampMs(resolveSettledThreadTimestamp(thread)),
   });
 
+  /** An agent or side chat is in scope with the thread it belongs to. */
+  const isInScope = (member: T): boolean => {
+    const parent = parentOf(member);
+    if (parent !== null) return isMember(parent) ? isInScope(parent) : places.has(keyOf(parent));
+    return input.scopedProjectKeys?.has(`${member.environmentId}:${member.projectId}`) ?? true;
+  };
+  const placeOf = (thread: T): SidebarTreePlace | null => {
+    const place = places.get(keyOf(thread));
+    if (place !== undefined) return place;
+    if (!isMember(thread) || thread.archivedAt !== null || !isInScope(thread)) return null;
+    const { mark } = urgencyOf(thread);
+    if (mark === "question" || mark === "approval") return "active";
+    if (isLiveSubagentShell(thread.source)) return input.workingShelfEnabled ? "working" : "active";
+    // Archiving or deleting a thread leaves its finished agents and side chats nothing to hang on.
+    if (parentOf(thread) === null) return null;
+    if (kindOf(thread) === "side-chat") return "active";
+    // Without its finished siblings, an idle agent would show by the accident of who holds it.
+    if (!input.agentEnvironmentIds.has(thread.environmentId)) return null;
+    return isSettledSubagentShell(
+      { creationSource: thread.source.creationSource, settledOverride: thread.settledOverride },
+      { inSettledBranch: false, failed: mark === "failed" },
+    )
+      ? "settled"
+      : "active";
+  };
+  /** Whether a thread keeps its section although its branch is settled or snoozed. */
+  const standsOut = (thread: T, putAwayAt: string | null | undefined): boolean => {
+    if (STANDS_OUT.has(urgencyOf(thread).mark) || isLiveSubagentShell(thread.source)) return true;
+    // An agent's result goes to its parent.
+    if (kindOf(thread) === "subagent") return false;
+    const newestMs = Math.max(
+      firstValidTimestampMs(thread.createdAt),
+      firstValidTimestampMs(thread.latestRun?.completedAt ?? null),
+    );
+    return newestMs > firstValidTimestampMs(putAwayAt ?? null);
+  };
+  const sectionOf = (thread: T): SidebarTreeSection | null => {
+    const place = placeOf(thread);
+    if (place === null || place === "pinned" || place === "snoozed") return null;
+    if (place === "working" || thread.settledOverride === "settled") return place;
+    const branch = branchOf(thread);
+    if (branch === null) return place;
+    const { top, state } = branch;
+    if (standsOut(thread, state === "settled" ? top.settledAt : top.snoozedAt)) return place;
+    return state === "settled" ? "settled" : null;
+  };
+  /** What goes along with a settled thread waits for its shelf to show that one. */
+  const isShown = (thread: T): boolean => {
+    const key = keyOf(thread);
+    if (places.get(key) === "settled") return input.shownSettled.has(key);
+    if (key === input.openThreadKey) return true;
+    const above = branchOf(thread)?.top ?? (isMember(thread) ? parentOf(thread) : null);
+    return above === null || isShown(above);
+  };
+
+  const threadsIn: Record<SidebarTreeSection, T[]> = { active: [], working: [], settled: [] };
+  for (const thread of threadByKey.values()) {
+    const section = sectionOf(thread);
+    if (section !== null && (section !== "settled" || isShown(thread))) {
+      threadsIn[section].push(thread);
+    }
+  }
+
   const buildSection = (section: SidebarTreeSection): Array<SidebarTreeProject<TGroup, T>> => {
     const urgencyIn = section === "settled" ? settledUrgencyOf : urgencyOf;
-    const byRecency = ({ thread: left }: TreeNode<T>, { thread: right }: TreeNode<T>) =>
-      urgencyIn(right).activityMs - urgencyIn(left).activityMs ||
-      left.id.localeCompare(right.id) ||
-      left.environmentId.localeCompare(right.environmentId);
-
     const nodes = new Map<string, TreeNode<T>>();
-    const addNode = (thread: T, isContext: boolean) => {
+    const addNode = (thread: T, isContext: boolean): TreeNode<T> => {
       const key = keyOf(thread);
-      const node: TreeNode<T> = { key, thread, kind: kindOf(thread), isContext, children: [] };
+      const urgency = isContext ? NO_URGENCY : urgencyIn(thread);
+      const node = { key, thread, kind: kindOf(thread), isContext, children: [], urgency };
       nodes.set(key, node);
       return node;
     };
-    const decided = new Set<string>();
-    for (const from of SECTIONS) {
-      for (const thread of input.sections[from]) {
-        const shownIn = nestParentOf(thread) === null ? from : sectionOf(thread);
-        if (shownIn !== section) continue;
-        const { key } = addNode(thread, false);
-        if (from === section) decided.add(key);
+    const topLevel: Array<TreeNode<T>> = [];
+    for (const placed of threadsIn[section].map((thread) => addNode(thread, false))) {
+      let node = placed;
+      let isLinked = false;
+      while (!isLinked) {
+        const parent = parentOf(node.thread);
+        const held = parent === null ? undefined : nodes.get(keyOf(parent));
+        const parentNode = parent === null ? null : (held ?? addNode(parent, true));
+        (parentNode?.children ?? topLevel).push(node);
+        isLinked = parentNode === null || held !== undefined;
+        node = parentNode ?? node;
       }
     }
-    /** A settled thread that its shelf does not show yet brings no agents or side chats either. */
-    const isShown = (thread: T): boolean => {
-      const key = keyOf(thread);
-      const place = places.get(key);
-      return (
-        place !== undefined && (section !== "settled" || place !== "settled" || decided.has(key))
-      );
-    };
-    for (const member of input.members) {
-      if (nodes.has(keyOf(member)) || sectionOf(member) !== section) continue;
-      const ancestor = listedAncestorOf(member);
-      if (ancestor !== null && isShown(ancestor)) addNode(member, false);
-    }
-    const placed = [...nodes.values()];
 
-    const listed: Array<TreeNode<T>> = [];
-    /** Links a row to its parent's, adding parents as context up to one with a row. */
-    const attach = (member: TreeNode<T>) => {
-      let child = member;
-      let parent = parentOf(child.thread);
-      while (parent !== null) {
-        const held = nodes.get(keyOf(parent));
-        if (held !== undefined) {
-          held.children.push(child);
-          return;
-        }
-        const context = addNode(parent, true);
-        context.children.push(child);
-        child = context;
-        parent = parentOf(child.thread);
+    const measure = (node: TreeNode<T>): Urgency => {
+      node.urgency = node.children.map(measure).reduce(mostUrgent, node.urgency);
+      return node.urgency;
+    };
+    /** Most urgent branch first; an outdented one goes with the one it came out of. */
+    const arrange = (siblings: ReadonlyArray<TreeNode<T>>): Array<TreeNode<T>> => {
+      const among = new Set(siblings);
+      const followers = new Map<TreeNode<T>, Array<TreeNode<T>>>();
+      const leaders: Array<TreeNode<T>> = [];
+      for (const node of siblings) {
+        const from = outdentedFrom(node.thread);
+        const leader = from === null ? undefined : nodes.get(keyOf(from));
+        if (leader === undefined || !among.has(leader)) leaders.push(node);
+        else followers.set(leader, [...(followers.get(leader) ?? []), node]);
       }
-      listed.push(child);
+      const weigh = (node: TreeNode<T>): Urgency =>
+        (followers.get(node) ?? []).map(weigh).reduce(mostUrgent, node.urgency);
+      const flatten = (group: ReadonlyArray<TreeNode<T>>): Array<TreeNode<T>> =>
+        group
+          .map((node) => ({ node, urgency: weigh(node) }))
+          .sort(
+            (left, right) =>
+              compareUrgency(left.urgency, right.urgency) ||
+              left.node.thread.id.localeCompare(right.node.thread.id) ||
+              left.node.thread.environmentId.localeCompare(right.node.thread.environmentId),
+          )
+          .flatMap(({ node }) => [node, ...flatten(followers.get(node) ?? [])]);
+      return flatten(leaders);
     };
-    for (const node of placed) {
-      const ancestor = isMember(node.thread) ? listedAncestorOf(node.thread) : null;
-      // The shelf counts its own side chats, so one keeps its row without its parent. A nested fork
-      // brings its parent, shown or not: the user may not have settled it.
-      const isAlone = isMember(node.thread) && (ancestor === null || !isShown(ancestor));
-      if (isAlone || parentOf(node.thread) === null) listed.push(node);
-      else attach(node);
-    }
 
-    const buildFamily = (family: ReadonlyArray<TreeNode<T>>) => {
+    const rowsOf = (siblings: ReadonlyArray<TreeNode<T>>) => {
       const rows: Array<SidebarTreeRow<T> | SidebarTreeMoreRow> = [];
-      let urgency = NO_URGENCY;
-      const emit = (
-        node: TreeNode<T>,
-        depth: number,
-        parentKey: string | null,
-        forks: ReadonlyArray<TreeNode<T>>,
-      ) => {
-        const { children: ownChildren, ...row } = node;
-        rows.push({ type: "thread", ...row, depth: Math.min(depth, MAX_DEPTH), parentKey });
-        if (!node.isContext) urgency = mostUrgent(urgency, urgencyIn(node.thread));
-        const rowId = node.isContext ? sidebarTreeContextId(section, node.key) : node.key;
-        const children = [...forks, ...ownChildren].sort(byRecency);
+      const emit = (node: TreeNode<T>, depth: number, parentKey: string | null) => {
+        const { key, thread, kind, isContext } = node;
+        rows.push({ type: "thread", key, thread, kind, depth, parentKey, isContext });
+        const rowId = isContext ? sidebarTreeContextId(section, key) : key;
+        const children = arrange(node.children);
         const agents =
           section === "settled"
             ? children.filter((child) => child.kind === "subagent" && !child.isContext)
             : [];
         const hidden = new Set(
-          input.expandedParents.has(node.key)
+          input.expandedParents.has(key)
             ? []
-            : agents.slice(input.settledAgentLimit).filter((agent) => !holdsFork(agent)),
+            : agents.slice(input.settledAgentLimit).filter((agent) => !holdsOthers(agent)),
         );
         for (const child of children) {
-          if (!hidden.has(child)) emit(child, depth + 1, rowId, []);
+          if (!hidden.has(child)) emit(child, depth + 1, rowId);
         }
         if (section !== "settled") return;
-        const total = Math.max(agents.length, input.settledAgentCounts.get(node.key) ?? 0);
+        const total = Math.max(agents.length, input.settledAgentCounts.get(key) ?? 0);
         const count = total - (agents.length - hidden.size);
         if (count === 0) return;
         rows.push({
           type: "more",
-          parentRef: scopeThreadRef(node.thread.environmentId, node.thread.id),
+          parentRef: scopeThreadRef(thread.environmentId, thread.id),
           parentKey: rowId,
-          depth: Math.min(depth + 1, MAX_DEPTH),
+          depth: depth + 1,
           count,
         });
       };
-      const lead = pickLead(family, leadKeyOf(family[0]!.thread), byRecency);
-      emit(
-        lead,
-        0,
-        null,
-        family.filter((node) => node !== lead),
-      );
-      return { rows, urgency };
+      for (const node of arrange(siblings)) emit(node, 0, null);
+      return rows;
     };
 
-    const projects = new Map<TGroup | null, Map<string, Array<TreeNode<T>>>>();
-    for (const node of listed) {
-      const { thread } = node;
-      const group = groupByProject.get(`${thread.environmentId}:${thread.projectId}`) ?? null;
-      let families = projects.get(group);
-      if (families === undefined) {
-        families = new Map();
-        projects.set(group, families);
-      }
-      const familyKey = familyKeyOf(thread);
-      const family = families.get(familyKey);
-      if (family) family.push(node);
-      else families.set(familyKey, [node]);
+    const projects = new Map<TGroup | null, Array<TreeNode<T>>>();
+    for (const node of topLevel) {
+      const { environmentId, projectId } = node.thread;
+      const group = groupByProject.get(`${environmentId}:${projectId}`) ?? null;
+      const held = projects.get(group);
+      if (held) held.push(node);
+      else projects.set(group, [node]);
     }
     // "No project" closes the list, then threads whose project is unknown here.
-    const placeOf = (group: TGroup | null) => (group === null ? 2 : group.isScratch ? 1 : 0);
+    const orderOf = (group: TGroup | null) => (group === null ? 2 : group.isScratch ? 1 : 0);
     return [...projects]
-      .map(([group, families]) => {
-        const built = [...families.values()]
-          .map(buildFamily)
-          .sort((left, right) => compareUrgency(left.urgency, right.urgency));
-        return {
-          group,
-          rows: built.flatMap((family) => family.rows),
-          urgency: built.reduce((total, family) => mostUrgent(total, family.urgency), NO_URGENCY),
-        };
+      .map(([group, siblings]) => {
+        const urgency = siblings.map(measure).reduce(mostUrgent, NO_URGENCY);
+        return { group, rows: rowsOf(siblings), urgency };
       })
       .sort(
         (left, right) =>
-          placeOf(left.group) - placeOf(right.group) || compareUrgency(left.urgency, right.urgency),
+          orderOf(left.group) - orderOf(right.group) || compareUrgency(left.urgency, right.urgency),
       )
       .map(({ group, rows }) => ({ group, rows }));
   };

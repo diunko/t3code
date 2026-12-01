@@ -24,6 +24,7 @@ import {
   type RuntimeMode,
   type RuntimeRequestId,
   type ThreadId,
+  type ThreadTreeParent,
   type ThreadEnvMode,
   type UploadChatAttachment,
   type GuestMessageId,
@@ -90,7 +91,9 @@ export interface DeleteThreadInput extends ThreadCommandInput {
 }
 export type ArchiveThreadInput = ThreadCommandInput;
 export type UnarchiveThreadInput = ThreadCommandInput;
-export type SettleThreadInput = ThreadCommandInput;
+export interface SettleThreadInput extends ThreadCommandInput {
+  readonly withBranch?: boolean;
+}
 
 export interface UnsettleThreadInput extends ThreadCommandInput {
   readonly reason: "user";
@@ -111,6 +114,7 @@ export interface ReorderActiveThreadInput extends ThreadCommandInput {
 
 export interface SnoozeThreadInput extends ThreadCommandInput {
   readonly snoozedUntil: string;
+  readonly withBranch?: boolean;
 }
 
 export interface UnsnoozeThreadInput extends ThreadCommandInput {
@@ -432,10 +436,8 @@ function simpleThreadCommand(
   type:
     | "thread.archive"
     | "thread.unarchive"
-    | "thread.settle"
     | "thread.pin"
     | "thread.unpin"
-    | "thread.lead.set"
     | "thread.guest-share.close",
   input: ThreadCommandInput,
 ) {
@@ -509,7 +511,12 @@ export const unarchiveThread = Effect.fn("EnvironmentCommands.unarchiveThread")(
 export const settleThread = Effect.fn("EnvironmentCommands.settleThread")(function* (
   input: SettleThreadInput,
 ) {
-  return yield* simpleThreadCommand("thread.settle", input);
+  return yield* dispatch({
+    type: "thread.settle",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    ...(input.withBranch ? { withBranch: true } : {}),
+  });
 });
 
 export const pinThread = Effect.fn("EnvironmentCommands.pinThread")(function* (
@@ -538,23 +545,17 @@ export const setThreadAutoSettle = Effect.fn("EnvironmentCommands.setThreadAutoS
   });
 });
 
-export const makeThreadLead = Effect.fn("EnvironmentCommands.makeThreadLead")(function* (
-  input: ThreadCommandInput,
-) {
-  return yield* simpleThreadCommand("thread.lead.set", input);
-});
-
-export interface SetThreadNestedInput extends ThreadCommandInput {
-  readonly nested: boolean;
+export interface SetThreadTreeParentInput extends ThreadCommandInput {
+  readonly treeParent: ThreadTreeParent | null;
 }
-export const setThreadNested = Effect.fn("EnvironmentCommands.setThreadNested")(function* (
-  input: SetThreadNestedInput,
+export const setThreadTreeParent = Effect.fn("EnvironmentCommands.setThreadTreeParent")(function* (
+  input: SetThreadTreeParentInput,
 ) {
   return yield* dispatch({
-    type: "thread.nested.set",
+    type: "thread.tree-parent.set",
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
-    nested: input.nested,
+    treeParent: input.treeParent,
   });
 });
 
@@ -606,6 +607,7 @@ export const snoozeThread = Effect.fn("EnvironmentCommands.snoozeThread")(functi
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     snoozedUntil: input.snoozedUntil,
+    ...(input.withBranch ? { withBranch: true } : {}),
   });
 });
 

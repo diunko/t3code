@@ -476,6 +476,13 @@ const OrchestrationV2ThreadForkCompactionJson = Schema.Struct({
   startedAt: Schema.DateTimeUtcFromString,
 });
 
+/**
+ * Where the user moved a thread in the threads tree: under one of its lineage ancestors, or to the
+ * top level. Absent or null is the default, under the thread it came from.
+ */
+export const ThreadTreeParent = Schema.Union([Schema.Literal("top-level"), ThreadId]);
+export type ThreadTreeParent = typeof ThreadTreeParent.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -527,10 +534,11 @@ export const OrchestrationV2AppThread = Schema.Struct({
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
-  /** When the user made this thread its family's lead; the latest in the family leads. */
-  leadAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
-  /** The user placed this fork under its own parent instead of under the lead. */
-  nested: Schema.optional(Schema.Boolean),
+  treeParent: Schema.optional(Schema.NullOr(ThreadTreeParent)),
+  /** The user's settle took the branch. Means nothing unless `settledOverride` is settled. */
+  settledBranch: Schema.optional(Schema.Boolean),
+  /** The user's snooze took the branch. Means nothing once the snooze is over. */
+  snoozedBranch: Schema.optional(Schema.Boolean),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2235,10 +2243,11 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
-  /** When the user made this thread its family's lead; the latest in the family leads. */
-  leadAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
-  /** The user placed this fork under its own parent instead of under the lead. */
-  nested: Schema.optional(Schema.Boolean),
+  treeParent: Schema.optional(Schema.NullOr(ThreadTreeParent)),
+  /** The user's settle took the branch. Means nothing unless `settledOverride` is settled. */
+  settledBranch: Schema.optional(Schema.Boolean),
+  /** The user's snooze took the branch. Means nothing once the snooze is over. */
+  snoozedBranch: Schema.optional(Schema.Boolean),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   opens: Schema.optional(LenientThreadOpens),
   titleRegeneration: Schema.optional(
@@ -2284,16 +2293,16 @@ export function isLiveSubagentShell(
 }
 
 /**
- * Whether a subagent that is not live belongs to its parent's settled agents: settled itself,
- * spawned by the provider, or under a settled parent. Keeping one open overrides the other two.
- * The server and clients share this one rule; `parentSettled` is the display rule, never written.
+ * Whether a subagent that is not live is among its parent's settled agents: settled itself, spawned
+ * by the provider, or in a settled branch. Keeping one open, or its failure, overrides the other
+ * two. The server and clients share this one rule; `inSettledBranch` is never written.
  */
 export function isSettledSubagentShell(
   thread: Pick<OrchestrationV2ThreadShell, "creationSource" | "settledOverride">,
-  parentSettled: boolean,
+  state: { readonly inSettledBranch: boolean; readonly failed: boolean },
 ): boolean {
   if (thread.settledOverride !== null) return thread.settledOverride === "settled";
-  return thread.creationSource === "provider" || parentSettled;
+  return !state.failed && (thread.creationSource === "provider" || state.inSettledBranch);
 }
 
 /**
@@ -2400,7 +2409,6 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  leadAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtcFromString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2843,7 +2851,6 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  leadAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   titleRegeneration: Schema.optional(
     Schema.NullOr(
@@ -3094,6 +3101,8 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     expectedLatestRunId: Schema.optional(RunId),
     settledAt: Schema.optional(Schema.DateTimeUtc),
+    /** What hangs under it goes along. */
+    withBranch: Schema.optional(Schema.Boolean),
   }),
   /** Rejects changes since snapshotAt or any explicit settled override to preserve user actions. */
   Schema.Struct({
@@ -3114,6 +3123,8 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     snoozedUntil: IsoDateTime,
+    /** What hangs under it goes along. */
+    withBranch: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.unsnooze"),
@@ -3158,15 +3169,10 @@ export const OrchestrationV2Command = Schema.Union([
     orderKey: TrimmedNonEmptyString,
   }),
   Schema.Struct({
-    type: Schema.Literal("thread.lead.set"),
+    type: Schema.Literal("thread.tree-parent.set"),
     commandId: CommandId,
     threadId: ThreadId,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("thread.nested.set"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    nested: Schema.Boolean,
+    treeParent: Schema.NullOr(ThreadTreeParent),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.visit"),
@@ -3963,8 +3969,9 @@ export const OrchestrationV2GetAgentThreadsInput = Schema.Struct({
 export type OrchestrationV2GetAgentThreadsInput = typeof OrchestrationV2GetAgentThreadsInput.Type;
 
 /**
- * Finished subagents that a shell which omits idle ones may lack, with the ancestors it may lack
- * too. A `settled` read counts each parent's settled subagents, sent or not.
+ * Finished subagents that a shell which omits idle ones may lack. Also the ancestors it may lack:
+ * of these, and of every unsettled or, in a `settled` read, every named thread. A `settled` read
+ * counts each parent's settled subagents, sent or not.
  */
 export const OrchestrationV2AgentThreads = Schema.Struct({
   snapshotSequence: NonNegativeInt,

@@ -32,9 +32,8 @@ import {
   readDelegatedUnderParent,
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
-  readEnvironmentSupportsThreadTreeIntent,
+  readEnvironmentSupportsThreadTreeParent,
   readThreadShell,
-  readThreadShells,
   useProjects,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
@@ -87,8 +86,7 @@ export function useThreadActionMenu(input: {
     pinThread,
     confirmAndUnpinThread,
     setThreadAutoSettle,
-    makeThreadLead,
-    setThreadNested,
+    setThreadTreeParent,
     archiveThread,
     deleteThread,
     markThreadUnread,
@@ -140,6 +138,10 @@ export function useThreadActionMenu(input: {
       };
       const isRegeneratingTitle = thread.titleRegeneration != null;
       const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
+      const treeActions =
+        threadsTreeEnabled && readEnvironmentSupportsThreadTreeParent(threadRef.environmentId)
+          ? resolveSidebarTreeActions(thread, readThreadShell, readDelegatedUnderParent())
+          : {};
       const items = buildThreadActionMenuItems({
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
         canFind: onFind !== undefined,
@@ -155,15 +157,7 @@ export function useThreadActionMenu(input: {
         supports,
         snoozePresets,
         canShareWithGuest,
-        treeActions:
-          threadsTreeEnabled && readEnvironmentSupportsThreadTreeIntent(threadRef.environmentId)
-            ? resolveSidebarTreeActions({
-                thread,
-                threads: readThreadShells(),
-                hasThread: (ref) => readThreadShell(ref)?.archivedAt === null,
-                delegatedUnderParent: readDelegatedUnderParent(),
-              })
-            : null,
+        treeActions,
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
       });
       const clicked = await settlePromise(() => api.contextMenu.show(items, position));
@@ -260,15 +254,15 @@ export function useThreadActionMenu(input: {
             setThreadAutoSettle(threadRef, action === "auto-settle:enabled"),
           );
           return;
-        case "make-lead":
-          await reportFailure("Failed to make lead", () => makeThreadLead(threadRef));
+        case "outdent":
+        case "indent": {
+          const treeParent = treeActions[action];
+          if (treeParent === undefined) return;
+          await reportFailure("Failed to move thread", () =>
+            setThreadTreeParent(threadRef, treeParent),
+          );
           return;
-        case "nest":
-          await reportFailure("Failed to nest thread", () => setThreadNested(threadRef, true));
-          return;
-        case "unnest":
-          await reportFailure("Failed to unnest thread", () => setThreadNested(threadRef, false));
-          return;
+        }
         case "rename":
           onStartRename();
           return;

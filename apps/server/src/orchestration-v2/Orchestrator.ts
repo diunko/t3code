@@ -549,6 +549,8 @@ export function threadHasUnfinishedWork(records: {
   );
 }
 
+const NOT_SNOOZED = { snoozedUntil: null, snoozedAt: null, snoozedBranch: false } as const;
+
 function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
   switch (command.type) {
     case "thread.create":
@@ -571,8 +573,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.pin.reorder":
     case "thread.active.reorder":
     case "thread.tag.set":
-    case "thread.lead.set":
-    case "thread.nested.set":
+    case "thread.tree-parent.set":
     case "thread.visit":
     case "thread.mark-unread":
     case "thread.metadata.update":
@@ -3260,8 +3261,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.unpin"
           | "thread.pin.reorder"
           | "thread.tag.set"
-          | "thread.lead.set"
-          | "thread.nested.set"
+          | "thread.tree-parent.set"
           | "thread.active.reorder"
           | "thread.mark-unread"
           | "thread.metadata.update"
@@ -3410,8 +3410,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.type === "thread.unpin" ||
         command.type === "thread.pin.reorder" ||
         command.type === "thread.active.reorder" ||
-        command.type === "thread.lead.set" ||
-        command.type === "thread.nested.set" ||
+        command.type === "thread.tree-parent.set" ||
         command.type === "thread.pull-request.sync") &&
       thread.archivedAt !== null
     ) {
@@ -3421,19 +3420,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} is archived.`,
       });
     }
-    if (
-      (command.type === "thread.lead.set" && !isListedThreadLineage(thread.lineage)) ||
-      (command.type === "thread.nested.set" &&
-        !(isListedThreadLineage(thread.lineage) && thread.lineage.relationshipToParent === "fork"))
-    ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause:
-          command.type === "thread.lead.set"
-            ? `Thread ${command.threadId} stays with its parent and cannot lead.`
-            : `Thread ${command.threadId} is not a fork and cannot be nested.`,
-      });
+    if (command.type === "thread.tree-parent.set") {
+      if (
+        !isListedThreadLineage(thread.lineage) ||
+        thread.lineage.relationshipToParent !== "fork"
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Thread ${command.threadId} is not a fork and stays with its parent.`,
+        });
+      }
+      const { treeParent } = command;
+      if (
+        treeParent !== null &&
+        treeParent !== "top-level" &&
+        treeParent !== thread.lineage.rootThreadId
+      ) {
+        const seen = new Set<ThreadId>([command.threadId]);
+        let ancestorId = thread.lineage.parentThreadId;
+        while (ancestorId !== treeParent) {
+          if (ancestorId === null || seen.has(ancestorId)) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: `Thread ${command.threadId} does not come from ${treeParent}.`,
+            });
+          }
+          seen.add(ancestorId);
+          const ancestor = yield* projectionStore
+            .getThread(ancestorId)
+            .pipe(mapDispatchError(command));
+          ancestorId = ancestor.lineage.parentThreadId;
+        }
+      }
     }
     // Reject reorder after unpin so a raced request cannot restore a cleared pin.
     if (command.type === "thread.pin.reorder" && thread.pinnedAt == null) {
@@ -3616,19 +3636,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : null;
 
     const now = yield* DateTime.now;
-    // The latest choice in a family leads, so a clock that went back still stamps it last.
-    const leadAt =
-      command.type === "thread.lead.set"
-        ? (yield* projectionStore
-            .getShellSnapshot({ familyOf: command.threadId })
-            .pipe(mapDispatchError(command))).threads.reduce(
-            (latest, member) =>
-              member.id === command.threadId || member.leadAt == null
-                ? latest
-                : DateTime.max(latest, DateTime.add(member.leadAt, { milliseconds: 1 })),
-            now,
-          )
-        : null;
     if (command.type === "thread.metadata.update" && command.limitRecovery != null) {
       const projection = yield* loadProjectionForCommand(
         command,
@@ -3753,13 +3760,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...thread,
             settledOverride: "settled",
             settledAt: alreadySettled ? thread.settledAt : (command.settledAt ?? now),
+            // Settling again from elsewhere does not bring the branch back.
+            settledBranch:
+              command.withBranch === true || (alreadySettled && thread.settledBranch === true),
             pullRequests: thread.pullRequests?.map((link) => withPullRequestWatch(link, undefined)),
             unsettledAt: null,
             pinnedAt: null,
             pinOrderKey: null,
             activeOrderKey: null,
-            snoozedUntil: null,
-            snoozedAt: null,
+            ...NOT_SNOOZED,
             updatedAt:
               alreadySettled && thread.snoozedUntil == null && thread.snoozedAt == null
                 ? thread.updatedAt
@@ -3772,6 +3781,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...thread,
             settledOverride: "active",
             settledAt: null,
+            settledBranch: false,
             unsettledAt: alreadyPinnedActive ? (thread.unsettledAt ?? null) : now,
             updatedAt: alreadyPinnedActive ? thread.updatedAt : now,
           };
@@ -3781,6 +3791,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return {
             ...thread,
             snoozedUntil,
+            snoozedBranch: command.withBranch === true,
             limitRecovery: thread.limitRecovery ? { ...thread.limitRecovery, snooze: false } : null,
             snoozedAt: now,
             updatedAt: now,
@@ -3790,8 +3801,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const alreadyAwake = thread.snoozedUntil == null;
           return {
             ...thread,
-            snoozedUntil: null,
-            snoozedAt: null,
+            ...NOT_SNOOZED,
             lastSnoozeWakeAt: alreadyAwake ? thread.lastSnoozeWakeAt : now,
             updatedAt: alreadyAwake ? thread.updatedAt : now,
           };
@@ -3816,9 +3826,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             settledOverride:
               thread.settledOverride === "settled" ? "active" : thread.settledOverride,
             settledAt: thread.settledOverride === "settled" ? null : thread.settledAt,
-            ...(thread.settledOverride === "settled" ? { unsettledAt: now } : {}),
-            snoozedUntil: null,
-            snoozedAt: null,
+            ...(thread.settledOverride === "settled"
+              ? { settledBranch: false, unsettledAt: now }
+              : {}),
+            ...NOT_SNOOZED,
             lastSnoozeWakeAt: thread.snoozedUntil == null ? thread.lastSnoozeWakeAt : now,
             updatedAt: alreadyPinned && !promotes ? thread.updatedAt : now,
           };
@@ -3859,10 +3870,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
         }
         // Where a thread sits in the sidebar is not activity, so updatedAt stays.
-        case "thread.lead.set":
-          return { ...thread, leadAt };
-        case "thread.nested.set":
-          return { ...thread, nested: command.nested };
+        case "thread.tree-parent.set":
+          return { ...thread, treeParent: command.treeParent };
         case "thread.mark-unread": {
           // Retire the wake before rewinding the visit, preserving its settlement timer.
           const snoozeExpired =
@@ -3871,9 +3880,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return {
             ...thread,
             lastVisitedAt: markUnreadVisitedAt,
-            ...(snoozeExpired
-              ? { snoozedUntil: null, snoozedAt: null, lastSnoozeWakeAt: thread.snoozedUntil }
-              : {}),
+            ...(snoozeExpired ? { ...NOT_SNOOZED, lastSnoozeWakeAt: thread.snoozedUntil } : {}),
           };
         }
         case "thread.metadata.update": {
@@ -3903,6 +3910,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             Date.parse(limitRecovery.resetAt) > DateTime.toEpochMillis(now)
               ? {
                   snoozedUntil: DateTime.makeUnsafe(limitRecovery.resetAt),
+                  snoozedBranch: false,
                   // Recovery updates acknowledge the same stopped run; their timestamps must not trigger fresh failure wakes.
                   snoozedAt: now,
                 }
@@ -3911,7 +3919,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   thread.snoozedUntil != null &&
                   DateTime.toEpochMillis(thread.snoozedUntil) ===
                     Date.parse(thread.limitRecovery.resetAt)
-                ? { snoozedUntil: null, snoozedAt: null, lastSnoozeWakeAt: now }
+                ? { ...NOT_SNOOZED, lastSnoozeWakeAt: now }
                 : {}),
             ...(command.branch === undefined ? {} : { branch: command.branch }),
             ...(command.worktreePath === undefined ? {} : { worktreePath: command.worktreePath }),
@@ -4236,8 +4244,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.active-reordered" as const;
         case "thread.tag.set":
           return "thread.tags-updated" as const;
-        case "thread.lead.set":
-        case "thread.nested.set":
+        case "thread.tree-parent.set":
           return "thread.tree-updated" as const;
         case "thread.mark-unread":
           return "thread.marked-unread" as const;
@@ -5977,6 +5984,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...projection.thread,
         settledOverride: null,
         settledAt: null,
+        settledBranch: false,
         unsettledAt:
           projection.thread.settledOverride === "active"
             ? (projection.thread.unsettledAt ?? null)
@@ -6003,8 +6011,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const now = yield* DateTime.now;
       const thread: OrchestrationV2AppThread = {
         ...projection.thread,
-        snoozedUntil: null,
-        snoozedAt: null,
+        ...NOT_SNOOZED,
         updatedAt: now,
       };
       const event = yield* emit(
@@ -9312,7 +9319,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: command.threadId,
           providerInstanceId: projection.thread.providerInstanceId,
           occurredAt: now,
-          payload: { ...projection.thread, snoozedUntil: null, snoozedAt: null, updatedAt: now },
+          payload: { ...projection.thread, ...NOT_SNOOZED, updatedAt: now },
         });
       }
       yield* emit(
@@ -9450,7 +9457,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: command.threadId,
           providerInstanceId: projection.thread.providerInstanceId,
           occurredAt: now,
-          payload: { ...projection.thread, snoozedUntil: null, snoozedAt: null, updatedAt: now },
+          payload: { ...projection.thread, ...NOT_SNOOZED, updatedAt: now },
         });
       }
       yield* emit(
@@ -9884,7 +9891,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             threadId: command.threadId,
             providerInstanceId: thread.providerInstanceId,
             occurredAt: now,
-            payload: { ...thread, snoozedUntil: null, snoozedAt: null, updatedAt: now },
+            payload: { ...thread, ...NOT_SNOOZED, updatedAt: now },
           });
         }
       }
@@ -13749,8 +13756,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.pin.reorder":
       case "thread.active.reorder":
       case "thread.tag.set":
-      case "thread.lead.set":
-      case "thread.nested.set":
+      case "thread.tree-parent.set":
       case "thread.mark-unread":
       case "thread.metadata.update":
       case "thread.pull-request.link":

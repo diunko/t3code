@@ -135,8 +135,9 @@ it.effect.each(["provider", "mcp"] as const)(
         pinnedAt: parentCreatedAt,
         pinOrderKey: "a0",
         autoSettleDisabledAt: parentCreatedAt,
-        leadAt: parentCreatedAt,
-        nested: true,
+        treeParent: "top-level" as const,
+        settledBranch: true,
+        snoozedBranch: true,
       };
       const childThread = makeSubagentChildThread({
         parentThread,
@@ -156,8 +157,9 @@ it.effect.each(["provider", "mcp"] as const)(
       assert.isNull(childThread.pinnedAt);
       assert.isNull(childThread.pinOrderKey);
       assert.isNull(childThread.autoSettleDisabledAt);
-      assert.isNull(childThread.leadAt);
-      assert.isFalse(childThread.nested);
+      assert.isNull(childThread.treeParent);
+      assert.isFalse(childThread.settledBranch);
+      assert.isFalse(childThread.snoozedBranch);
 
       for (const thread of [parentThread, childThread]) {
         yield* store.apply({

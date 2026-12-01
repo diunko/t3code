@@ -17,8 +17,8 @@ stay verbatim. Committed on purpose, so the work can be re-evaluated later.
   - [04 · Implementation notes](./working-docs/04-implementation-notes.md): code pointers.
   - [05 · Choosing the cut, and auto-compaction](./working-docs/05-choosing-the-cut-and-auto-compaction.md):
     a **parked** proposal with open questions.
-- `runs/2026-11-29-units-fork2-claude-default/scripts/`: the first evaluation run's scripts, as they ran.
-  Its data is in the private repo `diunko/t3code-compaction-data`.
+- [`bench/`](./bench/README.md): the benchmark for summary prompts. It replaced the first run's scripts.
+  Conversations and results are in the private repo `diunko/t3code-compaction-data`.
 
 ## Status (2026-11-30)
 

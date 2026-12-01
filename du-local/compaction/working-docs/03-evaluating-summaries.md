@@ -1,8 +1,8 @@
 # 03 · Evaluating summaries: method and baseline
 
 How to judge whether a summary keeps what matters, so that different summary strategies can be
-compared. The first run, with the scripts that produced it, is in
-`../runs/2026-11-29-units-fork2-claude-default/`.
+compared. The tool is in [`../bench/`](../bench/README.md),
+the runs in the private repo `diunko/t3code-compaction-data`.
 
 ## Setup
 
@@ -92,21 +92,16 @@ summary call, and whether it hit the cache.
 
 ## Reproducing and extending
 
-- **Here:** `runs/…/scripts/`, exactly as run (`summarize`, `build`, `measure`, `render`, `ask`, `judge`,
-  `checks`, `report`), and the strategy prompt.
+- **Here:** [`../bench/`](../bench/README.md). It has the commands, how to add a strategy or a case, and where it
+  differs from production. It replaced the first run's scripts (in git history, with their hard-coded paths).
 - **In the private repo `diunko/t3code-compaction-data`:** the sessions, questions, answers, grades, checks and
   the report. They hold whole conversations, the account's email and Claude Code's system prompt, so they
   must not be committed here.
 
-The scripts are a spike:
-- **Hard-coded paths.** `config.mjs` holds absolute paths, and `sdk.mjs` re-exports the SDK from
-  its pnpm store path. Both need updating to run elsewhere.
-- **`build.mjs` differs from what ran.** It now removes stored `usage`, but the evaluated session
-  was made by an earlier build plus a usage-removal pass with the same result.
-- **Run from the scripts' folder.** They read and write files in the current directory.
-
-Before comparing strategies, turn them into a small bench: one shared set of scripts in
-`du-local/compaction/bench/`, a `strategies/` folder, and a folder per run.
+The baseline above predates the bench: its replies record no versions or hashes, and its sessions came from
+the first scripts' builder. Production's builder, given the same summary, makes the same entries apart from
+the new IDs and the transcript path. Its measured sizes (322k and 101k) weren't saved, so `compare` shows what the
+answer calls read instead (284k and 91k).
 
 Next experiments, in priority order:
 

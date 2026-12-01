@@ -1,9 +1,10 @@
 // Head agent + two summary strategies (prompt file in agent mode with refusing executors; Cursor native),
 // then a compacted agent from each, checked for recall. Usage: node sdk-probe-4-strategies.mjs <rootDir>
+import { CLAUDE_DEFAULT_SUMMARY_PROMPT } from "../../../packages/shared/src/compaction/prompts/claudeDefault.ts";
 import { sdk, MODEL, workspace } from "./sdk-common.mjs";
 import { openStore, platformFor, findPrompt, summaryBlob, buildAgent, messageText, createIdleAgent } from "./sdk-compact-lib.mjs";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 
 const root = process.argv[2];
 const cwd = workspace(`${root}/ws`);
@@ -36,7 +37,7 @@ note("source messages / cut", { messages: ids.length, cut });
 const headFor = () => buildAgent({ store, platform, cwd, model: MODEL, sourceId: source, messagesFor: (m) => m.slice(0, cut) });
 
 // 4a. Strategy prompt:claude-default, agent mode, refusing executors.
-const prompt = readFileSync("../../compaction/runs/2026-11-29-units-fork2-claude-default/scripts/strategy-claude-default.txt", "utf8");
+const prompt = CLAUDE_DEFAULT_SUMMARY_PROMPT;
 const head1 = await headFor();
 const viaPrompt = child(head1, "send-refusing", prompt);
 const promptSummary = viaPrompt.result?.match(/<summary>([\s\S]*)<\/summary>/)?.[1]?.trim();

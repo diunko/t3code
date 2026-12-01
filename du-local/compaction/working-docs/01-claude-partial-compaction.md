@@ -75,7 +75,7 @@ In the sample, 64 user entries (37k characters) became 16 quotes (5k characters)
 - quote-replies become paraphrases.
 
 The CLI's prompt for this mode was extracted from the binary. It is stored as
-`runs/…/scripts/strategy-claude-default.txt`, and it is the baseline strategy.
+`packages/shared/src/compaction/prompts/claudeDefault.ts`, and it is the baseline strategy.
 
 ## 3. T3 builds the compacted session itself, through the SDK
 

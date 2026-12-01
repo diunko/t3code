@@ -63,7 +63,7 @@ Not done:
   - kill only PIDs you started;
   - run focused tests (`vp test run <files>`) and package-level `vp run typecheck`, never
     repo-wide checks.
-- **The bench is not the feature.** `runs/` and the scripts in it are evaluation tooling only
+- **The bench is not the feature.** `bench/` is evaluation tooling only
   ([03](./03-evaluating-summaries.md)).
 
 ## From a T3 message to the cut cursor
@@ -132,8 +132,7 @@ Not done:
 - **Open through the query runner** (`ClaudeAgentSdkQueryRunner.open`), so protocol logging and the
   launch path are the usual ones.
 - **The prompt:**
-  - Move the text from `runs/2026-11-29-units-fork2-claude-default/scripts/strategy-claude-default.txt`
-    into code, next to the adapter or in `packages/shared/src/claudeCompaction.ts`.
+  - **Built:** the text is in `packages/shared/src/compaction/prompts/claudeDefault.ts`.
   - Extract the `<summary>…</summary>` block from the reply.
   - Retry once if it's missing or if the model attempted a tool call.
 - **Cache:** expect a hit only if the source's `promptCacheExpiresAt` is in the future. That's the
@@ -142,7 +141,7 @@ Not done:
 
 ## Building and verifying the session
 
-Follow 01 §3. The spike's `runs/…/scripts/build.mjs` is a working reference.
+Follow 01 §3. **Built:** `Adapters/ClaudeForkCompaction.ts`.
 
 - **Remove `message.usage` from copied assistant entries.** Otherwise Claude reports the
   pre-summary size until the next request, and may compact automatically right away.

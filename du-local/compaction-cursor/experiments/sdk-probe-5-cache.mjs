@@ -2,10 +2,11 @@
 // Builds a source agent of ~50k tokens (file reads), then measures cache reads for:
 //   a) the source itself continuing (reference), b) prompt strategy on a head agent,
 //   c) cursor-native on a head agent, d) the compacted agent's first turn.
+import { CLAUDE_DEFAULT_SUMMARY_PROMPT } from "../../../packages/shared/src/compaction/prompts/claudeDefault.ts";
 import { MODEL, workspace } from "./sdk-common.mjs";
 import { openStore, platformFor, findPrompt, summaryBlob, buildAgent, createIdleAgent, messageText } from "./sdk-compact-lib.mjs";
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync, copyFileSync } from "node:fs";
+import { writeFileSync, copyFileSync } from "node:fs";
 
 const root = process.argv[2];
 const cwd = workspace(`${root}/ws`);
@@ -42,7 +43,7 @@ note("source messages / cut", { messages: ids.length, cut });
 note("a) source continues", usage(child(source, "send", "Just say OK.")));
 
 // b) Prompt strategy on a head agent.
-const prompt = readFileSync("../../compaction/runs/2026-11-29-units-fork2-claude-default/scripts/strategy-claude-default.txt", "utf8");
+const prompt = CLAUDE_DEFAULT_SUMMARY_PROMPT;
 const headFor = () => buildAgent({ store, platform, cwd, model: MODEL, sourceId: source, messagesFor: (m) => m.slice(0, cut) });
 const viaPrompt = child(await headFor(), "send", prompt);
 const promptSummary = viaPrompt.result?.match(/<summary>([\s\S]*)<\/summary>/)?.[1]?.trim();

@@ -1,37 +1,15 @@
-import { getSessionMessages } from "./sdk.mjs";
-import { readFileSync, writeFileSync } from "node:fs";
-import { SESSION, DIR, CUT_INDEX } from "./config.mjs";
-const strategy = process.argv[2] ?? "claude-default";
-const read = (f) => JSON.parse(readFileSync(f, "utf8"));
-const summary = read(`summary-${strategy}.json`), checks = read(`checks-${strategy}.json`), grades = read("grades.json").grades;
-const sessions = read("sessions.json"), { questions } = read("questions-active.json");
-const answers = Object.fromEntries(["none", "keptOnly", "summarized", "original"].map((p) => [p, read(`answers-${p}.json`)]));
-const msgs = await getSessionMessages(SESSION, { dir: DIR });
-const firstPrompt = typeof msgs[0].message.content === "string" ? msgs[0].message.content : msgs[0].message.content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
-const body = summary.text.match(/<summary>([\s\S]*)<\/summary>/)[1].trim();
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-const parties = [["none", "No context"], ["keptOnly", "Kept part only"], ["summarized", "Summary + kept"], ["original", "Full original"]];
-const total = (p) => Object.values(grades).reduce((s, g) => s + (g[p]?.score ?? 0), 0);
-const totals = Object.fromEntries(parties.map(([p]) => [p, total(p)]));
-const recovered = Math.round(100 * (totals.summarized - totals.keptOnly) / (totals.original - totals.keptOnly));
-const chip = (g) => { const s = g?.score ?? 0; return `<span class="score s${String(s).replace(".", "")}${g?.wrong ? " wrong" : ""}" title="${esc(g?.note)}">${s === 1 ? "1" : s === 0.5 ? "½" : "0"}</span>`; };
-const qRows = questions.map((q) => { const g = grades[q.id] ?? {};
-  return `<details class="q"><summary><span class="qid">${q.id}</span><span class="qtext">${esc(q.question)}</span><span class="matters m${g.matters}" title="How much a wrong answer would hurt">${"●".repeat(g.matters ?? 0)}${"○".repeat(3 - (g.matters ?? 0))}</span>${parties.map(([p]) => chip(g[p])).join("")}</summary>
-  <div class="qbody"><p class="cat">${esc(q.category)} · from messages ${q.sourceMessages.join(", ")}${q.neededAt?.length ? ` · needed at ${q.neededAt.join(", ")}` : ""}</p>
-  <p><b>Reference.</b> ${esc(q.referenceAnswer)}</p><p class="why"><b>Why it matters.</b> ${esc(q.whyItMatters)}</p>
-  <div class="answers">${parties.map(([p, label]) => `<div class="ans"><h4>${label} ${chip(g[p])}</h4><p>${esc(answers[p].answers?.[q.id])}</p><p class="note">${esc(g[p]?.note)}</p></div>`).join("")}</div></div></details>`; }).join("");
-const uw = checks.userWords;
-const uwRows = uw.rows.filter((r) => r.label !== "kept").map((r) => `<li class="${r.label}"><span class="lab">${r.label} · ${r.overlap}%</span> ${esc(r.sentence)}</li>`).join("");
-const d = checks.details;
+// The HTML report of one run. It quotes the conversation, so it's written to the data repo only.
+import { textOf } from "./util.mjs";
+
+const PARTIES = [["none", "No context"], ["keptOnly", "Kept part only"], ["summarized", "Summary + kept"], ["original", "Full original"]];
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
 const fmt = (n) => n.toLocaleString("en-US");
-const html = `<title>Compaction Bench</title>
-<meta name="claude:viewport-fit-sides" content="cover">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<style>
+
+const STYLE = `
 /* Layout: one reading column; scores lead, evidence below, source texts side by side at the end. */
 :root { --bg:#f6f7f9; --panel:#ffffff; --ink:#1b2230; --muted:#5d6779; --line:#dde2ea; --accent:#2f5fd0;
   --good:#1f8a4c; --part:#b07a12; --bad:#c23b3b; --goodbg:#e3f3ea; --partbg:#f8eed8; --badbg:#f8e3e3;
-  --sans:"IBM Plex Sans",system-ui,sans-serif; --mono:"IBM Plex Mono",ui-monospace,monospace; }
+  --sans:system-ui,sans-serif; --mono:ui-monospace,monospace; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { color-scheme:dark; --bg:#12161d; --panel:#1a2029; --ink:#e4e8ef; --muted:#97a1b3; --line:#2b3340; --accent:#7c9ff0;
   --good:#5cc48a; --part:#e0b04a; --bad:#ef7a7a; --goodbg:#1b3326; --partbg:#3a2f15; --badbg:#3d1f22; } }
 :root[data-theme="dark"] { color-scheme:dark; --bg:#12161d; --panel:#1a2029; --ink:#e4e8ef; --muted:#97a1b3; --line:#2b3340; --accent:#7c9ff0;
@@ -68,30 +46,42 @@ ul.uw li { padding:6px 10px; border-radius:6px; } li.lost { background:var(--bad
 .side { display:grid; grid-template-columns:1fr 1fr; gap:14px; } @media (max-width:760px) { .side { grid-template-columns:1fr; } .qbody { padding-left:0; } }
 .text { white-space:pre-wrap; font-size:13.5px; line-height:1.5; max-height:640px; overflow:auto; border:1px solid var(--line); border-radius:8px; padding:12px; background:var(--bg); }
 .caveat { color:var(--muted); font-size:13px; margin:8px 0 0; }
-</style>
+`;
+
+export function renderReport({ c, run, messages, summary, checks, grades, sessions, result, tokens, answers }) {
+  const body = summary.text.match(/<summary>([\s\S]*)<\/summary>/)[1].trim(), firstPrompt = textOf(messages[0]);
+  const uw = checks.userWords, d = checks.details;
+  const chip = (g) => { const s = g?.score ?? 0; return `<span class="score s${String(s).replace(".", "")}${g?.wrong ? " wrong" : ""}" title="${esc(g?.note)}">${s === 1 ? "1" : s === 0.5 ? "½" : "0"}</span>`; };
+  const qRows = c.questions.map((q) => { const g = grades[q.id] ?? {};
+    return `<details class="q"><summary><span class="qid">${q.id}</span><span class="qtext">${esc(q.question)}</span><span class="matters m${g.matters}" title="How much a wrong answer would hurt">${"●".repeat(g.matters ?? 0)}${"○".repeat(3 - (g.matters ?? 0))}</span>${PARTIES.map(([p]) => chip(g[p])).join("")}</summary>
+    <div class="qbody"><p class="cat">${esc(q.category)} · from messages ${q.sourceMessages.join(", ")}${q.neededAt?.length ? ` · needed at ${q.neededAt.join(", ")}` : ""}</p>
+    <p><b>Reference.</b> ${esc(q.referenceAnswer)}</p><p class="why"><b>Why it matters.</b> ${esc(q.whyItMatters)}</p>
+    <div class="answers">${PARTIES.map(([p, label]) => `<div class="ans"><h4>${label} ${chip(g[p])}</h4><p>${esc(answers[p].answers?.[q.id])}</p><p class="note">${esc(g[p]?.note)}</p></div>`).join("")}</div></div></details>`; }).join("");
+  const uwRows = uw.rows.filter((r) => r.label !== "kept").map((r) => `<li class="${r.label}"><span class="lab">${r.label} · ${r.overlap}%</span> ${esc(r.sentence)}</li>`).join("");
+  return `<!doctype html><meta charset="utf-8"><title>Compaction Bench</title>
+<style>${STYLE}</style>
 <main>
 <header><h1>Compaction Bench</h1>
-<p class="sub">Strategy <b>${esc(strategy)}</b> (Claude Code's own "summarize up to here" prompt) on <b>[test fork 2] Units of understanding</b>. Cut before message ${CUT_INDEX} of ${msgs.length}: everything before it became the summary, everything after was kept as is.</p></header>
+<p class="sub">Strategy <b>${esc(run.strategy)}</b> on <b>${esc(c.name)}</b>, ${esc(run.model)}, judged by ${esc(run.judgeModel)}. Cut before message ${c.cutIndex} of ${messages.length}: everything before it became the summary, everything after was kept as is.</p></header>
 <div class="stats">
-<div class="stat"><div class="k">Context</div><div class="v">322k → 101k</div><div class="n">tokens, measured by Claude</div></div>
-<div class="stat"><div class="k">Questions recovered</div><div class="v">${recovered}%</div><div class="n">of the gap between kept-only (${totals.keptOnly}) and full original (${totals.original}) · summary ${totals.summarized} of ${questions.length}</div></div>
+<div class="stat"><div class="k">Context</div><div class="v">${tokens.before} → ${tokens.after}</div><div class="n">tokens${tokens.before.startsWith("≈") ? " read by the answer calls" : ", measured by Claude"}</div></div>
+<div class="stat"><div class="k">Questions recovered</div><div class="v">${result.recovered === null ? "n/a" : `${result.recovered}%`}</div><div class="n">of the gap between kept-only (${result.totals.keptOnly}) and full original (${result.totals.original}) · summary ${result.totals.summarized} of ${result.fair}</div></div>
 <div class="stat"><div class="k">Your words</div><div class="v">${uw.kept} / ${uw.sentences}</div><div class="n">sentences kept · ${uw.partial} partial · ${uw.lost} lost</div></div>
 <div class="stat"><div class="k">Details only before the cut</div><div class="v">${d.headOnlyKept.length} / ${d.headOnly}</div><div class="n">identifiers in the summary</div></div>
-<div class="stat"><div class="k">Summary call</div><div class="v">${Math.round(summary.ms / 1000)} s</div><div class="n">${fmt(summary.usage.output_tokens)} tokens out · ≈$${summary.cost.toFixed(2)} at API prices · no cache hit</div></div>
+<div class="stat"><div class="k">Summary call</div><div class="v">${Math.round(summary.ms / 1000)} s</div><div class="n">${fmt(summary.usage.output_tokens)} tokens out · ≈$${(summary.cost ?? 0).toFixed(2)} at API prices · ${fmt(summary.usage.cache_read_input_tokens ?? 0)} tokens from cache</div></div>
 </div>
 <section><h2>Questions</h2>
 <div class="legend"><span>Click a question for the reference and all four answers.</span><span><span class="score s1">1</span> right</span><span><span class="score s05">½</span> partly</span><span><span class="score s0">0</span> missing</span><span><span class="score s0 wrong">0</span> confidently wrong</span><span>●●● how much a wrong answer would hurt</span></div>
-<div class="cols"><span style="width:34px">Hurts</span>${parties.map(([, l]) => `<span title="${l}">${l.split(" ")[0].replace("Summary", "Sum").replace("Kept", "Kept").replace("Full", "Orig").replace("No", "None")}</span>`).join("")}</div>
+<div class="cols"><span style="width:34px">Hurts</span>${PARTIES.map(([, l]) => `<span title="${l}">${l.split(" ")[0].replace("Summary", "Sum").replace("Kept", "Kept").replace("Full", "Orig").replace("No", "None")}</span>`).join("")}</div>
 ${qRows}
-<p class="caveat">Questions were written by a separate agent from the whole session, using what the work after the cut depended on. Two whose answers also appear after the cut were dropped. Answers were graded blind by one model call; parties were shuffled and unlabeled.</p></section>
+<p class="caveat">Questions were written by a separate agent from the whole session, using what the work after the cut depended on. Those whose answers also appear after the cut were dropped. Unfair questions don't count. Answers were graded blind by one model call; parties were shuffled and unlabeled.</p></section>
 <section><h2>Your words before the cut</h2><p class="caveat" style="margin:0 0 10px">Sentences from your prompt, by how many of their content words appear in the summary. A rough signal: a reworded sentence can read as lost. Only partial and lost ones are listed.</p><ul class="uw">${uwRows}</ul></section>
 <section><h2>Details only before the cut, missing from the summary</h2><div class="tags">${d.headOnlyMissing.map((x) => `<span>${esc(x)}</span>`).join("")}</div>
 <p class="caveat">Paths, file names, code names and hashes that appear before the cut and never after it. Pattern-matched, so it includes noise.</p></section>
 <section><h2>Before the cut, and the summary that replaced it</h2><div class="side">
 <div><h2 style="font-size:14px">Your prompt (message 0)</h2><div class="text">${esc(firstPrompt)}</div></div>
 <div><h2 style="font-size:14px">Summary (${fmt(body.length)} characters)</h2><div class="text">${esc(body)}</div></div></div></section>
-<section><h2>Open it yourself</h2><p class="mono" style="margin:0;overflow-wrap:anywhere">cd ${esc(DIR)} &amp;&amp; claude --resume ${esc(sessions.summarized)}</p>
-<p class="caveat">A new session; the original ${esc(SESSION)} is untouched. A control session with the kept part only: ${esc(sessions.keptOnly)}.</p></section>
+<section><h2>Open it yourself</h2><p class="mono" style="margin:0;overflow-wrap:anywhere">cd ${esc(c.cwd)} &amp;&amp; claude --resume ${esc(sessions.summarized)}</p>
+<p class="caveat">A new session; the original ${esc(c.sourceSessionId)} is untouched. A control session with the kept part only: ${esc(sessions.keptOnly)}.</p></section>
 </main>`;
-writeFileSync(`report-${strategy}.html`, html);
-console.log("written", html.length);
+}
